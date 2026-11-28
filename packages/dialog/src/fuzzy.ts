@@ -15,7 +15,7 @@ function ordinalOrNumber(text: string): number | null {
     fifth: 5,
   };
   if (word[t] != null) return word[t]!;
-  const numbered = t.match(/\b(?:number|option|#)\s*(\d{1,2})\b/);
+  const numbered = t.match(/(?:\bnumber|\boption|#)\s*(\d{1,2})\b/);
   if (numbered) return parseInt(numbered[1], 10);
   const leading = t.match(/^(\d{1,2})\b/);
   if (leading && t.length <= 4) return parseInt(leading[1], 10);

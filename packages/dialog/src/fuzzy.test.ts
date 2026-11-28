@@ -9,6 +9,7 @@ describe("fuzzyMatchIndex — ordinals and numbers", () => {
     expect(fuzzyMatchIndex("2", stores)).toBe(1);
     expect(fuzzyMatchIndex("second", stores)).toBe(1);
     expect(fuzzyMatchIndex("number 3", stores)).toBe(2);
+    expect(fuzzyMatchIndex("#3", stores)).toBe(2);
     expect(fuzzyMatchIndex("option 2", stores)).toBe(1);
     expect(fuzzyMatchIndex("1.", stores)).toBe(0);
   });
