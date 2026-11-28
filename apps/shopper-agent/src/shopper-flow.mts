@@ -1,6 +1,7 @@
 import { formatUsd, endOfLocalDay, generateHandoverCode, storedHandoverCode } from "@manebra/shared";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { normalizeCity } from "@manebra/calendar";
+import { estimateLandedCost } from "@manebra/compliance";
 import { resolveMetro, sameMetro, hubCity } from "@manebra/geo";
 import { searchProducts, hasSerpApiKey, NoShopMarketError, shopMarketForCity, productNameFromUrl, listingsForPicker, resolveListingPick, resolveDirectStoreUrl, directStoreUrlsEnabled, type ProductListing } from "@manebra/catalog";
 
@@ -859,10 +860,12 @@ function persistRecapTotal(s: Session): {
   itemCents: number;
   taxCents: number;
   earningsCents: number;
+  dutyCents: number;
   totalCents: number;
   qty: number;
   sku: string;
   taxEstimated: boolean;
+  riskLevel: "low" | "medium" | "high";
 } {
   const item = s.selected!;
   const qty = Math.max(1, s.cart?.qty ?? 1);
@@ -870,7 +873,20 @@ function persistRecapTotal(s: Session): {
   const tax = lineTaxCents(item, qty);
   const taxEstimated = !item.includesTax && (item.taxCents == null || item.taxCents < 0);
   const earningsCents = s.maxFeeCents ?? 0;
-  const totalCents = recapTotalCents(itemCents, tax, earningsCents);
+  // Landed cost: item + tax + reward + estimated import duty. The escrow is
+  // funded from totalCents, so the traveler is covered at the border. The
+  // shopper agent only ever ships us_to_gh (shop in the US, deliver to Ghana).
+  const category = s.category ?? categoryOf(item.productTitle) ?? "electronics";
+  const landed = estimateLandedCost({
+    itemCents,
+    taxCents: tax,
+    travelerRewardCents: earningsCents,
+    category,
+    direction: "us_to_gh",
+    quantity: qty,
+  });
+  const dutyCents = landed.estimatedDutyCents;
+  const totalCents = landed.totalCents;
   s.totalCents = totalCents;
   if (!s.cart) s.cart = { listingId: item.listingId, qty };
   markSessionDirty();
@@ -880,10 +896,12 @@ function persistRecapTotal(s: Session): {
     itemCents,
     taxCents: tax,
     earningsCents,
+    dutyCents,
     totalCents,
     qty,
     sku: s.cart.listingId,
     taxEstimated,
+    riskLevel: landed.risk.riskLevel,
   };
 }
 
@@ -895,6 +913,7 @@ function shownRecapHash(s: Session): string {
     itemCents: a.itemCents,
     taxCents: a.taxCents,
     earningsCents: a.earningsCents,
+    dutyCents: a.dutyCents,
     totalCents: a.totalCents,
     handoverCity: handoverCity(s),
   });
@@ -902,7 +921,11 @@ function shownRecapHash(s: Session): string {
 
 function quoteLines(s: Session): string {
   const a = persistRecapTotal(s);
-  return recapBody(a);
+  const body = recapBody(a);
+  if (a.riskLevel === "high") {
+    return `${body}\n\nHeads up: customs may want a formal declaration on this one — the duty estimate is already in the total.`;
+  }
+  return body;
 }
 
 function parkEarningsAsk(s: Session): string {

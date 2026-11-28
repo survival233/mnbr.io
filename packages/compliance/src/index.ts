@@ -24,6 +24,18 @@ import {
 
 export type { TripDirection };
 
+export {
+  assessCustomsRisk,
+  estimateLandedCost,
+  CORRIDOR_DUTY,
+} from "./landed-cost.js";
+export type {
+  CustomsRisk,
+  CustomsRiskLevel,
+  LandedCost,
+  LandedCostInput,
+} from "./landed-cost.js";
+
 export type ComplianceDisposition = "allow" | "flag" | "deny";
 
 export type ComplianceVerdict = {

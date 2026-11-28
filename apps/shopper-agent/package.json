@@ -15,6 +15,7 @@
     "@manebra/agents": "*",
     "@manebra/llm": "*",
     "@manebra/catalog": "*",
+    "@manebra/compliance": "*",
     "@manebra/calendar": "*",
     "@manebra/geo": "*",
     "@manebra/db": "*",

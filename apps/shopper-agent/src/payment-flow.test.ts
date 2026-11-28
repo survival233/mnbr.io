@@ -27,9 +27,11 @@ function recap(identity: string) {
   const s = getOrCreateSession(identity, `chat_${identity}`, { channel: "relay" });
   Object.assign(s, {
     step: "await_pay_confirm", deliveryCity: "Accra", maxFeeCents: 500,
+    category: "books_media",
     selected: { listingId: "test:1", productTitle: "Book", storeName: "Test", priceCents: 1000, taxCents: 0, includesTax: true },
     cart: { listingId: "test:1", qty: 1 },
-    recapHash: recapHash({ sku: "test:1", qty: 1, itemCents: 1000, taxCents: 0, earningsCents: 500, totalCents: 1500, handoverCity: "Accra" }),
+    // Landed cost: item 1000 + tax 0 + reward 500 + duty 50 (books_media = 5% of $10) = 1550.
+    recapHash: recapHash({ sku: "test:1", qty: 1, itemCents: 1000, taxCents: 0, earningsCents: 500, dutyCents: 50, totalCents: 1550, handoverCity: "Accra" }),
     pending: { slot: "pay", kind: "bool", proposed: null, prompt: "Send the pay sheet?" },
   });
   return s;
