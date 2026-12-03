@@ -100,7 +100,7 @@ loadEnvFile("./../.env");
 loadEnvFile("./../../shopper-agent/.env", SHARED_FROM_SIBLINGS);
 loadEnvFile("./../../agent-cli/.env", SHARED_FROM_SIBLINGS);
 
-const { extractChatId, extractInboundText, extractSender, verifyWebhookSignature } = await import(
+const { extractChatId, extractInboundText, extractSender, verifyWebhookSignature, sendText: linqSendText } = await import(
   "./linq-client.mts"
 );
 const {
@@ -112,8 +112,36 @@ const {
   relayTokenKeyNames,
   relayWebhookSecrets,
   verifyRelayWebhookSignature,
+  sendText: relaySendText,
 } = await import("./relay-client.mts");
+const { makeCognitiveLlm, llmUnderstandingEnabled, logLlmClient } = await import("@manebra/llm");
 const { handleInbound, syncTravelerMarketplace, attachWebhookCardToWaitingTravelers, deliverCalendarOAuthToChat } = await import("./traveler-flow.mts");
+
+logLlmClient("traveler-cognition", makeCognitiveLlm());
+
+/** Last-resort reply so a thrown turn never leaves the user in silence. */
+async function sendTurnFallback(args: { phone: string; chatId: string | null; channel?: "linq" | "relay" }): Promise<void> {
+  const text = "Sorry — I hit a snag on my end. Could you send that again?";
+  try {
+    if (args.channel === "relay" && args.chatId) {
+      await relaySendText({ conversationId: args.chatId, text, idempotencyKey: `fallback:${args.phone}:${Date.now()}` });
+    } else if (args.phone) {
+      await linqSendText({ toPhone: args.phone, chatId: args.chatId, text });
+    }
+  } catch (e: any) {
+    console.error(`[traveler-agent] fallback send failed for ${args.phone}: ${e?.message ?? e}`);
+  }
+}
+
+/** Wrap handleInbound so a thrown turn logs AND replies, instead of going mute. */
+async function handleInboundSafe(args: Parameters<typeof handleInbound>[0]): Promise<void> {
+  try {
+    await handleInbound(args);
+  } catch (e: any) {
+    console.error(`[traveler-agent] turn failed for ${args.phone}: ${e?.message ?? e}`);
+    await sendTurnFallback({ phone: args.phone, chatId: args.chatId, channel: args.channel });
+  }
+}
 const { completeGoogleOAuth, googleOAuthConfigured, setCalendarStore } = await import("./calendar-connect.mts");
 const { resilientCalendarStore } = await import("./calendar-store.mts");
 setCalendarStore(resilientCalendarStore());
@@ -212,7 +240,7 @@ function ingestRelayEvent(event: any): void {
   lastChannel = "relay";
   console.log(`[traveler-agent] ← relay ${inbound.userId}: ${inbound.text.slice(0, 120)}`);
   enqueueForIdentity(inbound.userId, () =>
-    handleInbound({
+    handleInboundSafe({
       phone: inbound.userId,
       chatId: inbound.conversationId,
       text: inbound.text,
@@ -313,6 +341,12 @@ dispatch = async (req, res) => {
         : process.env.FLIGHTS_ALLOW_DEMO !== "0"
           ? "demo"
           : "off",
+      llm: (() => {
+        const cfg = makeCognitiveLlm();
+        return cfg
+          ? { provider: cfg.provider, model: cfg.model, understanding: llmUnderstandingEnabled() }
+          : "off";
+      })(),
       db: process.env.DATABASE_URL ? "configured" : "off",
       calendar: googleOAuthConfigured() ? "google" : "off",
     });
@@ -351,7 +385,7 @@ dispatch = async (req, res) => {
       inboundCount += 1;
       lastChannel = "linq";
       console.log(`[traveler-agent] ← linq ${phone}: ${text.slice(0, 120)}`);
-      enqueueForIdentity(phone, () => handleInbound({ phone, chatId, text, channel: "linq" }));
+      enqueueForIdentity(phone, () => handleInboundSafe({ phone, chatId, text, channel: "linq" }));
     } catch (e: any) {
       console.error(`[traveler-agent] linq handler error: ${e.message}`);
     }

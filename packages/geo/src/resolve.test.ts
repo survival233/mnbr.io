@@ -8,6 +8,8 @@ import {
   destinationMetro,
   placeMetro,
   hubIata,
+  metroAirports,
+  resolveAirportInMetro,
 } from "./resolve";
 
 describe("resolveMetro", () => {
@@ -69,5 +71,48 @@ describe("destinationMetro — any geo city, guest names never IATA", () => {
     expect(guestTown("ACC")).toBe("Accra");
     expect(guestTown("LOS")).toBe("Lagos");
     expect(destinationMetro("I'm going to Lagos")?.city).not.toBe("Accra");
+  });
+});
+
+describe("metroAirports", () => {
+  it("returns every airport in a multi-airport metro", () => {
+    const nyc = metroAirports("New York").map((a) => a.iata).sort();
+    expect(nyc).toEqual(["EWR", "JFK", "LGA"]);
+    expect(metroAirports("nyc").map((a) => a.iata).sort()).toEqual(["EWR", "JFK", "LGA"]);
+    expect(metroAirports("London").map((a) => a.iata).sort()).toEqual(["LCY", "LGW", "LHR", "STN"]);
+  });
+
+  it("returns a single airport for a single-airport metro", () => {
+    expect(metroAirports("Accra").map((a) => a.iata)).toEqual(["ACC"]);
+    expect(metroAirports("Lagos").map((a) => a.iata)).toEqual(["LOS"]);
+  });
+
+  it("returns [] for an unknown place", () => {
+    expect(metroAirports("Narnia")).toEqual([]);
+    expect(metroAirports("")).toEqual([]);
+    expect(metroAirports(null)).toEqual([]);
+  });
+});
+
+describe("resolveAirportInMetro", () => {
+  const nyc = metroAirports("New York");
+
+  it("resolves an IATA token", () => {
+    expect(resolveAirportInMetro("EWR", nyc)?.iata).toBe("EWR");
+    expect(resolveAirportInMetro("let's do jfk", nyc)?.iata).toBe("JFK");
+  });
+
+  it("resolves an airport name / alias keyword", () => {
+    expect(resolveAirportInMetro("newark", nyc)?.iata).toBe("EWR");
+    expect(resolveAirportInMetro("la guardia works", nyc)?.iata).toBe("LGA");
+    expect(resolveAirportInMetro("laguardia", nyc)?.iata).toBe("LGA");
+    expect(resolveAirportInMetro("kennedy", nyc)?.iata).toBe("JFK");
+    expect(resolveAirportInMetro("gatwick", metroAirports("London"))?.iata).toBe("LGW");
+  });
+
+  it("returns null when nothing matches or inputs are empty", () => {
+    expect(resolveAirportInMetro("somewhere else", nyc)).toBeNull();
+    expect(resolveAirportInMetro("", nyc)).toBeNull();
+    expect(resolveAirportInMetro("jfk", [])).toBeNull();
   });
 });

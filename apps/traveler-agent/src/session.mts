@@ -10,6 +10,7 @@ export type Step =
   | "await_shop_opt_in"
   | "await_traveler_card"
   | "await_flight_origin"
+  | "await_flight_airport"
   | "await_flight_pick"
   | "await_book_confirm"
   | "trip_confirmed"
@@ -38,6 +39,12 @@ export type Session = {
   travelArriveBy?: Date;
   flightOptions?: FlightOption[];
   selectedFlight?: FlightOption;
+  /** Pending multi-airport choice (e.g. New York → JFK/LGA/EWR) while we wait for the pick. */
+  pendingAirport?: {
+    field: "origin" | "destination";
+    city: string;
+    options: Array<{ iata: string; name: string; city: string }>;
+  };
   flightBookingRef?: string;
   earnOffers?: EarnOffer[];
   /** Last slot the agent offered (e.g. suggested date or first flight). */

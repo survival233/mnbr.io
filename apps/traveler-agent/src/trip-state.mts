@@ -17,6 +17,10 @@ export type TripState = {
   origin?: string;
   destination?: string;
   departure_date?: string;
+  /** Specific departure airport once a multi-airport origin is disambiguated (e.g. "EWR"). */
+  originIata?: string;
+  /** Specific arrival airport once a multi-airport destination is disambiguated. */
+  destinationIata?: string;
   /** Fields the user has provided or confirmed — never re-ask these. */
   confirmed: TripField[];
   arrive_by?: string;

@@ -130,6 +130,44 @@ export function hubIata(raw?: string | null): string | null {
 }
 
 /**
+ * Every airport serving the metro named by `raw` (city, IATA, alias, or
+ * catchment). Returns [] for an unknown place, one row for a single-airport
+ * metro (Accra), several for a multi-airport metro (New York → JFK/LGA/EWR).
+ */
+export function metroAirports(raw?: string | null): AirportRow[] {
+  const metro = placeMetro(raw) ?? resolveHub(raw);
+  if (!metro) return [];
+  return AIRPORTS.filter((a) => a.metro === metro.id);
+}
+
+/**
+ * Resolve a free-text airport reply to one specific airport among `candidates`:
+ * by IATA token first (jfk → JFK), then by airport name / aka keyword
+ * (newark → EWR, "la guardia" → LGA). Returns null when nothing clearly
+ * matches, so the caller can fall back to the LLM or re-ask.
+ */
+export function resolveAirportInMetro<T extends { iata: string; name?: string; aka?: readonly string[] }>(
+  raw: string | null | undefined,
+  candidates: readonly T[],
+): T | null {
+  if (!raw?.trim() || !candidates.length) return null;
+  const t = clean(raw);
+  const tokens = new Set(t.split(/[\s\-–—/|]+/).filter(Boolean));
+  for (const c of candidates) {
+    if (tokens.has(c.iata.toLowerCase())) return c;
+  }
+  for (const c of candidates) {
+    const keys = [c.name, ...(c.aka ?? [])]
+      .filter((k): k is string => Boolean(k))
+      .map((k) => clean(k));
+    for (const k of keys) {
+      if (k && t.includes(k)) return c;
+    }
+  }
+  return null;
+}
+
+/**
  * IATA, hub city, airport alias, or catchment town → metro.
  * Unknown proper names are not hubs (use resolveMetro for those).
  */

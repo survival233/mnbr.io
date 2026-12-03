@@ -12,7 +12,7 @@ import {
   type FlightOption,
 } from "@manebra/flights";
 import { normalizeCity } from "@manebra/calendar";
-import { hubCity, sameMetro } from "@manebra/geo";
+import { hubCity, sameMetro, metroAirports, resolveAirportInMetro } from "@manebra/geo";
 import { upsertLiveTrip, listFundedOffers, getTravelerCard } from "@manebra/db";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { fetchGoogleCalendarEvents } from "@manebra/calendar";
@@ -438,6 +438,10 @@ export async function handleTravelInbound(
     return handleFlightOrigin(s, t, deps);
   }
 
+  if (s.step === "await_flight_airport") {
+    return handleFlightAirport(s, t, deps);
+  }
+
   if (s.step === "await_flight_pick" || s.step === "await_book_confirm") {
     return handlePickOrBook(s, t, deps);
   }
@@ -548,6 +552,131 @@ async function askShopOptIn(s: Session, deps: { reply: ReplyFn; say: SayFn }): P
   return true;
 }
 
+/** Label for one airport in a disambiguation list: "John F. Kennedy (JFK)". */
+function airportLabel(a: { iata: string; name: string }): string {
+  return a.name ? `${a.name} (${a.iata})` : a.iata;
+}
+
+/** IATA to search/display with for a trip leg: the pinned airport, else the city. */
+function legSearchTerm(trip: ReturnType<typeof ensureTrip>, field: "origin" | "destination"): string {
+  const iata = field === "origin" ? trip.originIata : trip.destinationIata;
+  return iata ?? (field === "origin" ? trip.origin : trip.destination) ?? "";
+}
+function legDisplay(trip: ReturnType<typeof ensureTrip>, field: "origin" | "destination"): string {
+  const city = field === "origin" ? trip.origin : trip.destination;
+  const iata = field === "origin" ? trip.originIata : trip.destinationIata;
+  return iata && city ? `${city} (${iata})` : (city ?? iata ?? "");
+}
+
+/**
+ * If a trip leg's city serves more than one airport (New York → JFK/LGA/EWR),
+ * ask which one before searching — this is the reasoning the static city→IATA
+ * table used to skip. Returns "asked" (question sent, caller should return),
+ * "resolved" (nothing to ask / already pinned), or "skip" (unknown place).
+ */
+async function maybeAskAirport(
+  s: Session,
+  field: "origin" | "destination",
+  deps: { reply: ReplyFn; say: SayFn },
+): Promise<"asked" | "resolved" | "skip"> {
+  const trip = ensureTrip(s);
+  const city = field === "origin" ? trip.origin : trip.destination;
+  const pinned = field === "origin" ? trip.originIata : trip.destinationIata;
+  if (!city) return "skip";
+  if (pinned) return "resolved";
+
+  const candidates = metroAirports(city);
+  if (!candidates.length) return "skip"; // unknown place — let search fall back to its own mapping
+  // The city text itself may already name a specific airport ("Newark", "JFK").
+  const direct = resolveAirportInMetro(city, candidates);
+  if (candidates.length === 1 || direct) {
+    const chosen = direct ?? candidates[0]!;
+    if (field === "origin") trip.originIata = chosen.iata;
+    else trip.destinationIata = chosen.iata;
+    persistTrip(s);
+    return "resolved";
+  }
+
+  const options = candidates.map((a) => ({ iata: a.iata, name: a.name ?? a.iata, city: a.city }));
+  s.pendingAirport = { field, city, options };
+  s.step = "await_flight_airport";
+  const list = options.map((a, i) => `${i + 1}. ${airportLabel(a)}`).join("\n");
+  const verb = field === "origin" ? "fly out from" : "land at";
+  persistTrip(s);
+  markSessionDirty();
+  await deps.say(
+    s,
+    `${city} has a few airports — which one do you want to ${verb}?\n${list}\n\nReply with a name or number.`,
+  );
+  return "asked";
+}
+
+/**
+ * Resolve a pending airport pick: by name/IATA, a bare number, or the LLM for an
+ * off-pattern reply ("the one in Queens"). Never goes mute — re-asks on a miss.
+ */
+async function handleFlightAirport(
+  s: Session,
+  text: string,
+  deps: { reply: ReplyFn; say: SayFn },
+): Promise<boolean> {
+  const pending = s.pendingAirport;
+  const trip = ensureTrip(s);
+  if (!pending) {
+    s.step = "await_travel_intent";
+    return readyToPresentFlights(s, deps);
+  }
+  // Resolve against the full metro rows (which carry the name/aka keywords);
+  // pending.options is only the display/number ordering we showed the user.
+  const full = metroAirports(pending.city);
+  const t = text.trim();
+
+  let chosenIata = resolveAirportInMetro(t, full)?.iata ?? null;
+  if (!chosenIata) {
+    const n = /^#?(\d{1,2})\b/.exec(t);
+    if (n) chosenIata = pending.options[parseInt(n[1], 10) - 1]?.iata ?? null;
+  }
+  if (!chosenIata && /^(skip|whatever|any|you (choose|pick|decide)|doesn'?t matter)\b/i.test(t)) {
+    chosenIata = pending.options[0]?.iata ?? null; // primary hub
+  }
+  if (!chosenIata && llmUnderstandingEnabled()) {
+    const res = await interpretReply({
+      message: t,
+      asked: `Which airport in ${pending.city}?`,
+      slot: `${pending.field} airport`,
+      kind: "choice",
+      options: pending.options.map((o) => airportLabel(o)),
+      state: JSON.stringify(tripSnapshot(trip)),
+    });
+    if (res?.action === "answer" && res.value) chosenIata = resolveAirportInMetro(res.value, full)?.iata ?? null;
+  }
+
+  if (!chosenIata) {
+    const list = pending.options.map((a, i) => `${i + 1}. ${airportLabel(a)}`).join("\n");
+    await deps.reply(s, `Sorry, I didn’t catch which airport. Reply with a name or number:\n${list}`);
+    return true;
+  }
+
+  if (pending.field === "origin") trip.originIata = chosenIata;
+  else trip.destinationIata = chosenIata;
+  s.pendingAirport = undefined;
+  s.step = "await_travel_intent";
+  persistTrip(s);
+  return readyToPresentFlights(s, deps);
+}
+
+/**
+ * Disambiguate each multi-airport leg, then show flights (or move on to the
+ * opt-in). Single entry point so origin capture, trip completion, and the
+ * airport pick all funnel through the same gate.
+ */
+async function readyToPresentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<boolean> {
+  if ((await maybeAskAirport(s, "origin", deps)) === "asked") return true;
+  if ((await maybeAskAirport(s, "destination", deps)) === "asked") return true;
+  if (await presentFlights(s, deps)) return true;
+  return continueToShopOptIn(s, deps);
+}
+
 /**
  * Show live flight options for the trip's route + date and wait for a pick.
  * Search-only: the traveler books on the airline/OTA via a deep link (no in-app
@@ -557,14 +686,18 @@ async function askShopOptIn(s: Session, deps: { reply: ReplyFn; say: SayFn }): P
 async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<boolean> {
   const trip = ensureTrip(s);
   if (!trip.origin || !trip.destination || !trip.departure_date) return false;
+  const originTerm = legSearchTerm(trip, "origin");
+  const destTerm = legSearchTerm(trip, "destination");
+  const originShow = legDisplay(trip, "origin");
+  const destShow = legDisplay(trip, "destination");
   // The live search can take a few seconds — ack first so the date step never
   // looks dead while we wait.
-  await deps.reply(s, `Checking flights ${trip.origin}→${trip.destination}…`);
+  await deps.reply(s, `Checking flights ${originShow}→${destShow}…`);
   let options: FlightOption[] = [];
   try {
     options = await searchFlights({
-      origin: trip.origin,
-      destination: trip.destination,
+      origin: originTerm,
+      destination: destTerm,
       departDate: trip.departure_date,
       limit: 3,
     });
@@ -576,7 +709,7 @@ async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }):
     // caller move on to the opt-in rather than stalling.
     await deps.reply(
       s,
-      `I couldn’t find flights for ${trip.origin}→${trip.destination} on ${trip.departure_date} — that date may be too far out. I’ve saved your trip; try a date within ~11 months for live prices.`,
+      `I couldn’t find flights for ${originShow}→${destShow} on ${trip.departure_date} — that date may be too far out. I’ve saved your trip; try a date within ~11 months for live prices.`,
     );
     return false;
   }
@@ -587,7 +720,7 @@ async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }):
   const list = options.map((o, i) => formatFlightOption(o, i)).join("\n");
   await deps.say(
     s,
-    `Flights ${trip.origin}→${trip.destination} on ${trip.departure_date}:\n${list}\n\nReply with a number for a booking link, or “skip”.`,
+    `Flights ${originShow}→${destShow} on ${trip.departure_date}:\n${list}\n\nReply with a number for a booking link, or “skip”.`,
   );
   return true;
 }
@@ -643,8 +776,7 @@ async function proceedAfterTrip(s: Session, deps: { reply: ReplyFn; say: SayFn }
     await deps.reply(s, FLIGHT_ORIGIN_ASK);
     return true;
   }
-  if (await presentFlights(s, deps)) return true;
-  return continueToShopOptIn(s, deps);
+  return readyToPresentFlights(s, deps);
 }
 
 /** Capture the departure city, then show flights (or move on if skipped/empty). */
@@ -667,11 +799,11 @@ async function handleFlightOrigin(
     return true;
   }
   trip.origin = city;
+  trip.originIata = undefined; // new city → re-disambiguate the airport
   if (!trip.confirmed.includes("origin")) trip.confirmed.push("origin");
   s.step = "await_travel_intent";
   persistTrip(s);
-  if (await presentFlights(s, deps)) return true;
-  return continueToShopOptIn(s, deps);
+  return readyToPresentFlights(s, deps);
 }
 
 function yesNo(text: string): boolean | null {

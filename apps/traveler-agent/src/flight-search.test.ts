@@ -44,7 +44,14 @@ describe("traveler flight search + deeplink booking", () => {
     };
     s.step = "await_travel_intent";
 
+    // New York serves three airports — the agent disambiguates before searching.
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "book a flight", channel: "relay" });
+    expect(sentText()).toMatch(/airports/i);
+    expect(s.step).toBe("await_flight_airport");
+
+    vi.mocked(relay.sendText).mockClear();
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "JFK", channel: "relay" });
+    expect(s.trip?.originIata).toBe("JFK");
     expect(sentText()).toMatch(/Accra/);
     expect(sentText()).toMatch(/→/);
     expect(s.step).toBe("await_flight_pick");
@@ -55,7 +62,7 @@ describe("traveler flight search + deeplink booking", () => {
     expect(s.selectedFlight).toBeTruthy();
   }, 25_000);
 
-  it("asks for the origin city when the trip has no origin, then shows flights", async () => {
+  it("asks for the origin city when the trip has no origin, then disambiguates + shows flights", async () => {
     const s = getOrCreateSession("+flt_origin", "chat_flt_origin", { channel: "relay" });
     s.trip = {
       destination: "Accra",
@@ -72,7 +79,50 @@ describe("traveler flight search + deeplink booking", () => {
     vi.mocked(relay.sendText).mockClear();
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "New York", channel: "relay" });
     expect(s.trip?.origin).toBeTruthy();
+    expect(sentText()).toMatch(/airports/i);
+    expect(s.step).toBe("await_flight_airport");
+
+    vi.mocked(relay.sendText).mockClear();
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "Newark", channel: "relay" });
+    expect(s.trip?.originIata).toBe("EWR");
     expect(sentText()).toMatch(/→/);
+    expect(s.step).toBe("await_flight_pick");
+  }, 25_000);
+
+  it("resolves a bare number at the airport step", async () => {
+    const s = getOrCreateSession("+flt_num", "chat_flt_num", { channel: "relay" });
+    s.trip = {
+      origin: "New York",
+      destination: "Accra",
+      departure_date: "2031-01-15",
+      confirmed: ["origin", "destination", "departure_date"],
+      updated_at: 1,
+    };
+    s.step = "await_travel_intent";
+
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "book a flight", channel: "relay" });
+    expect(s.step).toBe("await_flight_airport");
+    // Options are listed 1. JFK  2. LGA  3. EWR
+    vi.mocked(relay.sendText).mockClear();
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "2", channel: "relay" });
+    expect(s.trip?.originIata).toBe("LGA");
+    expect(s.step).toBe("await_flight_pick");
+  }, 25_000);
+
+  it("does not disambiguate a single-airport origin (Lagos → LOS)", async () => {
+    const s = getOrCreateSession("+flt_single", "chat_flt_single", { channel: "relay" });
+    s.trip = {
+      origin: "Lagos",
+      destination: "Accra",
+      departure_date: "2031-01-15",
+      confirmed: ["origin", "destination", "departure_date"],
+      updated_at: 1,
+    };
+    s.step = "await_travel_intent";
+
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "book a flight", channel: "relay" });
+    expect(sentText()).not.toMatch(/airports/i);
+    expect(s.trip?.originIata).toBe("LOS");
     expect(s.step).toBe("await_flight_pick");
   }, 25_000);
 
@@ -83,6 +133,12 @@ describe("traveler flight search + deeplink booking", () => {
     s.pending = { slot: "departure_date", kind: "date", proposed: null, prompt: "When are you flying?" };
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "2031-01-15", channel: "relay" });
     expect(s.trip?.departure_date).toBe("2031-01-15");
+    expect(s.step).toBe("await_flight_airport");
+    expect(sentText()).toMatch(/airports/i);
+
+    vi.mocked(relay.sendText).mockClear();
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "LaGuardia", channel: "relay" });
+    expect(s.trip?.originIata).toBe("LGA");
     expect(s.step).toBe("await_flight_pick");
     expect(sentText()).toMatch(/→/);
   }, 25_000);
@@ -110,6 +166,10 @@ describe("traveler flight search + deeplink booking", () => {
     s.step = "await_travel_intent";
 
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "book a flight", channel: "relay" });
+    expect(s.step).toBe("await_flight_airport");
+    await handleInbound({ phone: s.phone, chatId: s.chatId, text: "JFK", channel: "relay" });
+    expect(s.step).toBe("await_flight_pick");
+
     vi.mocked(relay.sendText).mockClear();
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "skip", channel: "relay" });
     expect(sentText()).not.toMatch(/google\.com\/travel\/flights/);
