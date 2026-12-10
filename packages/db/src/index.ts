@@ -36,3 +36,4 @@ export {
 } from "./models/traveler.card";
 export type { StoredCard } from "./models/traveler.card";
 export { rememberWebhookEvent } from "./webhook-events";
+export { kvConfigured, kvLoad, kvPut, kvPutMany, kvDelete } from "./agent-kv";

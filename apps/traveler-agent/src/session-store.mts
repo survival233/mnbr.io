@@ -1,12 +1,23 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { kvConfigured, kvLoad, kvPutMany } from "@manebra/db";
 import type { Session } from "./session.mts";
 import { blankTrip, ensureTrip, type TripState } from "./trip-state.mts";
 
 const DEFAULT_PATH = join(process.cwd(), ".traveler-sessions.json");
+/** Postgres namespace for persisted conversation sessions. */
+const KV_NAMESPACE = "traveler_session";
 
 function path(): string {
   return process.env.TRAVELER_SESSIONS_PATH?.trim() || DEFAULT_PATH;
+}
+
+/** Stable per-participant key — matches the file loader's re-indexing. */
+function identityKey(s: Session): string {
+  const identity = /^(usr_|relay:|cnv_|chat_)/.test(s.phone)
+    ? s.phone
+    : s.phone.replace(/\D/g, "") || s.phone;
+  return JSON.stringify([s.chatId, identity]);
 }
 
 function reviveTrip(raw: any): TripState {
@@ -24,6 +35,8 @@ function reviveTrip(raw: any): TripState {
     trip.departure_date = String(raw.departure_date ?? raw.departDate);
     trip.confirmed.push("departure_date");
   }
+  if (raw.originIata) trip.originIata = String(raw.originIata);
+  if (raw.destinationIata) trip.destinationIata = String(raw.destinationIata);
   if (Array.isArray(raw.confirmed)) {
     trip.confirmed = [...new Set([...trip.confirmed, ...raw.confirmed])] as TripState["confirmed"];
   }
@@ -72,6 +85,7 @@ function revive(raw: any): Session | null {
     relayMessageId: raw.relayMessageId,
     step: raw.step ?? "idle",
     pending: raw.pending ?? null,
+    pendingAirport: raw.pendingAirport,
     offer: raw.offer,
     stay: raw.stay,
     turns: Array.isArray(raw.turns) ? raw.turns : undefined,
@@ -121,6 +135,60 @@ export function loadSessionsInto(map: Map<string, Session>): void {
   }
 }
 
+/** Plain, JSON-safe form of a session (Dates → ISO strings). */
+function serialize(s: Session): any {
+  ensureTrip(s);
+  return {
+    ...s,
+    travelArriveBy: s.travelArriveBy?.toISOString(),
+    trip: s.trip,
+    flightOptions: s.flightOptions?.map((o) => ({
+      ...o,
+      departAt: o.departAt instanceof Date ? o.departAt.toISOString() : o.departAt,
+      arriveAt: o.arriveAt instanceof Date ? o.arriveAt.toISOString() : o.arriveAt,
+    })),
+    selectedFlight: s.selectedFlight
+      ? {
+          ...s.selectedFlight,
+          departAt:
+            s.selectedFlight.departAt instanceof Date
+              ? s.selectedFlight.departAt.toISOString()
+              : s.selectedFlight.departAt,
+          arriveAt:
+            s.selectedFlight.arriveAt instanceof Date
+              ? s.selectedFlight.arriveAt.toISOString()
+              : s.selectedFlight.arriveAt,
+        }
+      : undefined,
+  };
+}
+
+/**
+ * Load sessions at boot. Postgres when DATABASE_URL is set (survives the free
+ * tier's spin-down / redeploy, which wipes the local disk); otherwise the local
+ * JSON file. Falls back to the file if the DB read fails.
+ */
+export async function loadSessionsFromStore(map: Map<string, Session>): Promise<"db" | "file"> {
+  if (kvConfigured()) {
+    try {
+      const rows = await kvLoad(KV_NAMESPACE);
+      let n = 0;
+      for (const row of rows) {
+        const s = revive(row.value);
+        if (!s) continue;
+        map.set(row.key, s);
+        n++;
+      }
+      console.log(`[traveler-agent] restored ${n} session(s) from Postgres`);
+      return "db";
+    } catch (e) {
+      console.warn("[traveler-agent] DB session load failed, using file:", (e as Error).message);
+    }
+  }
+  loadSessionsInto(map);
+  return "file";
+}
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 export function schedulePersist(map: Map<string, Session>): void {
@@ -133,35 +201,18 @@ export function schedulePersist(map: Map<string, Session>): void {
 
 export function persistNow(map: Map<string, Session>): void {
   if (timer) { clearTimeout(timer); timer = null; }
+  if (kvConfigured()) {
+    const entries = [...map.values()].map((s) => ({ key: identityKey(s), value: serialize(s) }));
+    // Fire-and-forget: a persist failure must never break the turn.
+    void kvPutMany(KV_NAMESPACE, entries).catch((e) =>
+      console.warn("[traveler-agent] DB session persist failed:", (e as Error).message),
+    );
+    return;
+  }
   const p = path();
   try {
     mkdirSync(dirname(p), { recursive: true });
-    const sessions = [...map.values()].map((s) => {
-      ensureTrip(s);
-      return {
-        ...s,
-        travelArriveBy: s.travelArriveBy?.toISOString(),
-        trip: s.trip,
-        flightOptions: s.flightOptions?.map((o) => ({
-          ...o,
-          departAt: o.departAt instanceof Date ? o.departAt.toISOString() : o.departAt,
-          arriveAt: o.arriveAt instanceof Date ? o.arriveAt.toISOString() : o.arriveAt,
-        })),
-        selectedFlight: s.selectedFlight
-          ? {
-              ...s.selectedFlight,
-              departAt:
-                s.selectedFlight.departAt instanceof Date
-                  ? s.selectedFlight.departAt.toISOString()
-                  : s.selectedFlight.departAt,
-              arriveAt:
-                s.selectedFlight.arriveAt instanceof Date
-                  ? s.selectedFlight.arriveAt.toISOString()
-                  : s.selectedFlight.arriveAt,
-            }
-          : undefined,
-      };
-    });
+    const sessions = [...map.values()].map((s) => serialize(s));
     const tmp = `${p}.tmp`;
     writeFileSync(tmp, JSON.stringify({ version: 1, sessions }, null, 2));
     renameSync(tmp, p);

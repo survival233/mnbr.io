@@ -155,11 +155,12 @@ function commerceHealth(): string {
   if (!commerceEnabled()) return "off";
   return commerceConfigured() ? "active" : "enabled_no_creds";
 }
-const { initSessionStore, sessionKey, sessionStats, persistSessionsNow } = await import(
+const { initSessionStoreAsync, sessionKey, sessionStats, persistSessionsNow } = await import(
   "./session.mts"
 );
 
-initSessionStore();
+// Prefer Postgres so in-progress trips survive the free tier's spin-down/redeploy.
+await initSessionStoreAsync();
 
 const seen = new Set<string>();
 let lastInboundAt: number | null = null;
@@ -202,27 +203,62 @@ function rememberEvent(eventId: string | undefined): boolean {
   return true;
 }
 
+const { kvConfigured, kvLoad, kvPut, rememberWebhookEvent } = await import("@manebra/db");
+
 const routingPath = process.env.TRAVELER_RELAY_ROUTING_PATH ?? fileURLToPath(new URL("../.relay-routing.json", import.meta.url));
-const relayRoutes = new RelayRoutingState({
-  load() {
-    try { return JSON.parse(readFileSync(routingPath, "utf8")); }
-    catch (e: any) {
-      if (e?.code !== "ENOENT") console.warn("[traveler-agent] routing state unreadable:", e.message);
-      return {};
-    }
-  },
-  save(roles) {
+const ROUTING_NS = "traveler_routing";
+const ROUTING_KEY = "roles";
+
+/** Routing roles — Postgres when configured (survives spin-down), else file. */
+async function loadRoutingSnapshot(): Promise<Record<string, any>> {
+  if (kvConfigured()) {
     try {
-      const temporary = routingPath + ".tmp";
-      writeFileSync(temporary, JSON.stringify(roles), { mode: 0o600 });
-      renameSync(temporary, routingPath);
-    } catch (e: any) { console.warn("[traveler-agent] routing state could not be saved:", e.message); }
-  },
+      const row = (await kvLoad(ROUTING_NS)).find((r) => r.key === ROUTING_KEY);
+      if (row?.value && typeof row.value === "object") return row.value as Record<string, any>;
+      return {};
+    } catch (e: any) {
+      console.warn("[traveler-agent] DB routing load failed, using file:", e?.message ?? e);
+    }
+  }
+  try { return JSON.parse(readFileSync(routingPath, "utf8")); }
+  catch (e: any) {
+    if (e?.code !== "ENOENT") console.warn("[traveler-agent] routing state unreadable:", e.message);
+    return {};
+  }
+}
+
+function saveRoutingSnapshot(roles: Record<string, any>): void {
+  if (kvConfigured()) {
+    void kvPut(ROUTING_NS, ROUTING_KEY, roles).catch((e: any) =>
+      console.warn("[traveler-agent] DB routing save failed:", e?.message ?? e));
+    return;
+  }
+  try {
+    const temporary = routingPath + ".tmp";
+    writeFileSync(temporary, JSON.stringify(roles), { mode: 0o600 });
+    renameSync(temporary, routingPath);
+  } catch (e: any) { console.warn("[traveler-agent] routing state could not be saved:", e.message); }
+}
+
+const routingSnapshot = await loadRoutingSnapshot();
+const relayRoutes = new RelayRoutingState({
+  load: () => routingSnapshot,
+  save: (roles) => saveRoutingSnapshot(roles),
 });
 
-function ingestRelayEvent(event: any): void {
+/** Durable webhook dedupe (Postgres) with in-memory fallback when the DB/table is unavailable. */
+async function isNewRelayEvent(eventId: string | undefined): Promise<boolean> {
+  if (!eventId) return true;
+  try {
+    return await rememberWebhookEvent("relay", eventId);
+  } catch {
+    return rememberEvent(eventId);
+  }
+}
+
+async function ingestRelayEvent(event: any): Promise<void> {
   if ((event.event_type ?? event.type) !== "message.received") return;
-  if (!rememberEvent(event.event_id ?? event.id)) return;
+  if (!(await isNewRelayEvent(event.event_id ?? event.id))) return;
 
   const inbound = extractRelayInbound(event);
   if (!inbound) {
@@ -281,7 +317,7 @@ async function startRelayLongPoll() {
     while (true) {
       try {
         const page = await pollEvents({ cursor, timeout: 25, limit: 100 });
-        for (const event of page.events ?? []) ingestRelayEvent(event);
+        for (const event of page.events ?? []) await ingestRelayEvent(event);
         cursor = page.next_cursor ?? cursor;
       } catch (e: any) {
         const msg = String(e?.message ?? e);
@@ -437,7 +473,9 @@ dispatch = async (req, res) => {
     ok(res, { received: true }, 202);
 
     try {
-      ingestRelayEvent(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      void ingestRelayEvent(parsed).catch((e: any) =>
+        console.error(`[traveler-agent] relay ingest error: ${e?.message ?? e}`));
     } catch (e: any) {
       console.error(`[traveler-agent] relay handler error: ${e.message}`);
     }

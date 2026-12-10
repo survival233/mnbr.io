@@ -1,7 +1,7 @@
 import type { FlightOption } from "@manebra/flights";
 import type { DialogPendingSlot, StayMemory } from "@manebra/dialog";
 import type { EarnOffer } from "./traveler-bridge.mts";
-import { loadSessionsInto, schedulePersist, persistNow } from "./session-store.mts";
+import { loadSessionsInto, loadSessionsFromStore, schedulePersist, persistNow } from "./session-store.mts";
 import { blankTrip, ensureTrip, type TripState } from "./trip-state.mts";
 
 export type Step =
@@ -72,10 +72,7 @@ const byPhone = new Map<string, Session>();
 const byChat = new Map<string, Session>();
 let loaded = false;
 
-export function initSessionStore(): void {
-  if (loaded) return;
-  loaded = true;
-  loadSessionsInto(byPhone);
+function reindexLoaded(): void {
   const restored = [...byPhone.values()];
   byPhone.clear();
   for (const s of restored) {
@@ -86,6 +83,25 @@ export function initSessionStore(): void {
     byPhone.set(key, s);
     if (s.chatId) byChat.set(key, s);
   }
+}
+
+export function initSessionStore(): void {
+  if (loaded) return;
+  loaded = true;
+  loadSessionsInto(byPhone);
+  reindexLoaded();
+}
+
+/**
+ * Boot-time load that prefers Postgres (survives the free tier's spin-down,
+ * which wipes the local disk). Call this before serving traffic; the sync
+ * initSessionStore() stays as the file-only lazy fallback for tests/dev.
+ */
+export async function initSessionStoreAsync(): Promise<void> {
+  if (loaded) return;
+  loaded = true;
+  await loadSessionsFromStore(byPhone);
+  reindexLoaded();
 }
 
 function touchPersist() {
