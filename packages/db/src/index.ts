@@ -42,9 +42,17 @@ export {
   outboxStore,
   pgOutboxStore,
   withOutbox,
+  drainOutbox,
+  startOutboxDrain,
   InMemoryOutboxStore,
 } from "./outbox";
-export type { OutboxStore, OutboxContext, OutboxEmit, StoredEvent } from "./outbox";
+export type {
+  OutboxStore,
+  OutboxContext,
+  OutboxEmit,
+  StoredEvent,
+  DrainResult,
+} from "./outbox";
 export {
   runIdempotent,
   idempotent,

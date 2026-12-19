@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InMemoryOutboxStore, outboxConfigured, pgOutboxStore } from "./outbox";
+import {
+  InMemoryOutboxStore,
+  drainOutbox,
+  outboxConfigured,
+  pgOutboxStore,
+  type StoredEvent,
+} from "./outbox";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -58,6 +64,63 @@ describe("outbox (in-memory)", () => {
     await store.transact(async ({ tx }) => {
       expect(tx).toBeUndefined();
     });
+  });
+});
+
+describe("drainOutbox", () => {
+  async function seed(store: InMemoryOutboxStore, topics: string[]) {
+    await store.transact(async ({ emit }) => {
+      for (const t of topics) emit(t, { t });
+    });
+  }
+
+  it("dispatches every event and marks them published", async () => {
+    const store = new InMemoryOutboxStore();
+    await seed(store, ["a", "b", "c"]);
+    const seen: string[] = [];
+
+    const result = await drainOutbox(async (e) => void seen.push(e.topic), { store });
+
+    expect(seen).toEqual(["a", "b", "c"]);
+    expect(result).toEqual({ processed: 3, published: 3, failed: 0 });
+    expect(await store.fetchUnpublished(10)).toHaveLength(0);
+  });
+
+  it("leaves a failed event unpublished for the next pass; others publish", async () => {
+    const store = new InMemoryOutboxStore();
+    await seed(store, ["ok1", "boom", "ok2"]);
+
+    const first = await drainOutbox(
+      async (e: StoredEvent) => {
+        if (e.topic === "boom") throw new Error("handler failed");
+      },
+      { store },
+    );
+    expect(first).toEqual({ processed: 3, published: 2, failed: 1 });
+
+    const remaining = await store.fetchUnpublished(10);
+    expect(remaining.map((e) => e.topic)).toEqual(["boom"]); // retried next time
+
+    // Second pass with a now-working handler drains the straggler.
+    const second = await drainOutbox(async () => void 0, { store });
+    expect(second).toEqual({ processed: 1, published: 1, failed: 0 });
+    expect(await store.fetchUnpublished(10)).toHaveLength(0);
+  });
+
+  it("is a no-op on an empty queue", async () => {
+    const store = new InMemoryOutboxStore();
+    const handler = vi.fn(async () => {});
+    const result = await drainOutbox(handler, { store });
+    expect(result).toEqual({ processed: 0, published: 0, failed: 0 });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("honors batchSize", async () => {
+    const store = new InMemoryOutboxStore();
+    await seed(store, ["a", "b", "c", "d"]);
+    const result = await drainOutbox(async () => void 0, { store, batchSize: 2 });
+    expect(result.processed).toBe(2);
+    expect(await store.fetchUnpublished(10)).toHaveLength(2); // c, d still pending
   });
 });
 

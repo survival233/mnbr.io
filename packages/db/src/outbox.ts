@@ -166,3 +166,74 @@ export function outboxStore(): OutboxStore {
 export function withOutbox<T>(work: (ctx: OutboxContext) => Promise<T>): Promise<T> {
   return outboxStore().transact(work);
 }
+
+export interface DrainResult {
+  /** Events fetched this pass. */
+  processed: number;
+  /** Events whose handler succeeded and were marked published. */
+  published: number;
+  /** Events whose handler threw; left unpublished for the next pass. */
+  failed: number;
+}
+
+/**
+ * Drain one batch of unpublished events through `handler`, then mark only the
+ * ones that succeeded as published. A handler that throws leaves its event
+ * unpublished so the next pass retries it — delivery is therefore AT-LEAST-ONCE,
+ * so handlers must be idempotent. Events are processed oldest-first; a single
+ * failure does not block the rest of the batch.
+ */
+export async function drainOutbox(
+  handler: (event: StoredEvent) => Promise<void>,
+  opts?: { store?: OutboxStore; batchSize?: number },
+): Promise<DrainResult> {
+  const store = opts?.store ?? outboxStore();
+  const batchSize = opts?.batchSize ?? 100;
+  const events = await store.fetchUnpublished(batchSize);
+  const published: string[] = [];
+  let failed = 0;
+  for (const event of events) {
+    try {
+      await handler(event);
+      published.push(event.id);
+    } catch {
+      failed++; // leave unpublished → retried on the next drain
+    }
+  }
+  if (published.length) await store.markPublished(published);
+  return { processed: events.length, published: published.length, failed };
+}
+
+/**
+ * Run `drainOutbox` on an interval until stopped. The next pass is scheduled only
+ * after the current one settles, so passes never overlap. Returns `stop()`.
+ */
+export function startOutboxDrain(
+  handler: (event: StoredEvent) => Promise<void>,
+  opts?: {
+    store?: OutboxStore;
+    batchSize?: number;
+    intervalMs?: number;
+    onError?: (error: unknown) => void;
+  },
+): { stop: () => void } {
+  const intervalMs = opts?.intervalMs ?? 2000;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      await drainOutbox(handler, opts);
+    } catch (error) {
+      opts?.onError?.(error);
+    }
+    if (!stopped) timer = setTimeout(tick, intervalMs);
+  };
+  timer = setTimeout(tick, intervalMs);
+  return {
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
+}

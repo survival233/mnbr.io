@@ -11,6 +11,7 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { idempotent, withOutbox } from "@manebra/db";
 import {
   computeFees,
   assertTransition,
@@ -99,63 +100,89 @@ export const bidsRouter = router({
    * server-computed amounts → mirror `escrowState: opened`.
    */
   accept: verifiedProcedure
-    .input(z.object({ bidId: z.string().uuid() }))
-    .mutation(async ({ ctx, input }) => {
-      const bid = await ctx.prisma.bid.findUnique({
-        where: { id: input.bidId },
-        include: { itemRequest: true },
-      });
-      if (!bid || bid.itemRequest.shopperId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
+    .input(
+      z.object({
+        bidId: z.string().uuid(),
+        // Opt-in exactly-once: a client (or agent) that retries with the same
+        // key gets the stored result instead of opening a second escrow.
+        idempotencyKey: z.string().min(1).max(255).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) =>
+      idempotent({
+        actor: ctx.user.id,
+        key: input.idempotencyKey,
+        payload: { action: "bids.accept", bidId: input.bidId },
+        compute: async () => {
+          const bid = await ctx.prisma.bid.findUnique({
+            where: { id: input.bidId },
+            include: { itemRequest: true },
+          });
+          if (!bid || bid.itemRequest.shopperId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
 
-      try {
-        assertTransition(bid.status as BidStatus, "accepted", "shopper");
-      } catch (e) {
-        if (e instanceof IllegalTransitionError) throw new TRPCError({ code: "CONFLICT", message: e.message });
-        throw e;
-      }
+          try {
+            assertTransition(bid.status as BidStatus, "accepted", "shopper");
+          } catch (e) {
+            if (e instanceof IllegalTransitionError) throw new TRPCError({ code: "CONFLICT", message: e.message });
+            throw e;
+          }
 
-      // Agent wallets for both principals (deterministic per user+role; keys
-      // never leave the provider). Persist addresses on first use.
-      const provider = getWalletProvider();
-      const shopperW = await provider.getOrCreateWallet(ctx.user.id, "shopper_agent");
-      const travelerW = await provider.getOrCreateWallet(bid.travelerId, "traveler_agent");
-      await ctx.prisma.user.update({ where: { id: ctx.user.id }, data: { walletAddress: shopperW.address } }).catch(() => {});
-      await ctx.prisma.user.update({ where: { id: bid.travelerId }, data: { walletAddress: travelerW.address } }).catch(() => {});
+          // Agent wallets for both principals (deterministic per user+role; keys
+          // never leave the provider). Persist addresses on first use.
+          const provider = getWalletProvider();
+          const shopperW = await provider.getOrCreateWallet(ctx.user.id, "shopper_agent");
+          const travelerW = await provider.getOrCreateWallet(bid.travelerId, "traveler_agent");
+          await ctx.prisma.user.update({ where: { id: ctx.user.id }, data: { walletAddress: shopperW.address } }).catch(() => {});
+          await ctx.prisma.user.update({ where: { id: bid.travelerId }, data: { walletAddress: travelerW.address } }).catch(() => {});
 
-      // Open escrow with SERVER-COMPUTED terms frozen on the bid (computeFees output).
-      const escrowId = bidIdToEscrowId(bid.id);
-      // open() is onlyOperator — must not use the attestor key when roles differ (Sepolia).
-      const txHash = await operatorClient.writeContract({
-        address: settlementConfig.escrowAddress,
-        abi: HandoverEscrowAbi,
-        functionName: "open",
-        args: [
-          escrowId,
-          shopperW.address,
-          travelerW.address,
-          centsToUsdc(bid.itemCostCentsSnapshot + bid.travelerFeeCents), // subtotal → traveler
-          centsToUsdc(bid.commissionCents), // commission → treasury
-          BigInt(Math.floor(Date.now() / 1000) + ESCROW_RECLAIM_WINDOW_S),
-        ],
-      });
+          // Open escrow with SERVER-COMPUTED terms frozen on the bid (computeFees output).
+          const escrowId = bidIdToEscrowId(bid.id);
+          // open() is onlyOperator — must not use the attestor key when roles differ (Sepolia).
+          const txHash = await operatorClient.writeContract({
+            address: settlementConfig.escrowAddress,
+            abi: HandoverEscrowAbi,
+            functionName: "open",
+            args: [
+              escrowId,
+              shopperW.address,
+              travelerW.address,
+              centsToUsdc(bid.itemCostCentsSnapshot + bid.travelerFeeCents), // subtotal → traveler
+              centsToUsdc(bid.commissionCents), // commission → treasury
+              BigInt(Math.floor(Date.now() / 1000) + ESCROW_RECLAIM_WINDOW_S),
+            ],
+          });
 
-      await ctx.prisma.$transaction([
-        ctx.prisma.bid.update({
-          where: { id: bid.id },
-          data: { status: "accepted", escrowId, escrowState: "opened" },
-        }),
-        ctx.prisma.payoutLedger.create({
-          data: {
-            bidId: bid.id,
-            type: "escrow_open",
-            amountCents: bid.totalCents,
-            currency: bid.currency,
-            onchainTxHash: txHash,
-            status: "succeeded",
-          },
-        }),
-      ]);
+          // Mirror the on-chain open and record the ledger entry, emitting ONE
+          // domain event in the SAME transaction (outbox → exactly-once).
+          await withOutbox(async ({ emit, tx }) => {
+            const db = tx ?? ctx.prisma;
+            await db.bid.update({
+              where: { id: bid.id },
+              data: { status: "accepted", escrowId, escrowState: "opened" },
+            });
+            await db.payoutLedger.create({
+              data: {
+                bidId: bid.id,
+                type: "escrow_open",
+                amountCents: bid.totalCents,
+                currency: bid.currency,
+                onchainTxHash: txHash,
+                status: "succeeded",
+              },
+            });
+            emit("bid.accepted", {
+              bidId: bid.id,
+              escrowId,
+              shopperId: ctx.user.id,
+              travelerId: bid.travelerId,
+              totalCents: bid.totalCents,
+              currency: bid.currency,
+              onchainTxHash: txHash,
+            });
+          });
 
-      return { status: "accepted" as const, escrowId };
-    }),
+          return { status: "accepted" as const, escrowId };
+        },
+      }),
+    ),
 });
