@@ -5,7 +5,13 @@ export { attestorClient, settlementPublicClient, signRelease, signRefund } from 
 export { operatorClient } from "./operator";
 export { openOrResumeEscrow, EscrowNotResumableError, type EscrowTerms } from "./open-escrow";
 export { transitionEscrow, EscrowStateError, EscrowUnconfirmedError, type EscrowMove } from "./escrow-tx";
-export { scheduleEscrowRelease, onReleaseScheduled, refundEscrowForBid } from "./handover-seam";
+export {
+  scheduleEscrowRelease,
+  onReleaseScheduled,
+  refundEscrowForBid,
+  DISPUTE_WINDOW_MS,
+  type ReleaseOutcome,
+} from "./handover-seam";
 export { reconcileEscrows, type ReconcileReport, type ReconcileOptions } from "./reconcile";
 export type { AgentWallet, WalletProvider, AgentRole } from "./wallets/types";
 export { localWalletProvider } from "./wallets/local";

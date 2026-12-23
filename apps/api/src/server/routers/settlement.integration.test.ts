@@ -256,4 +256,87 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     }
     expect(await recorded()).toEqual({ status: "accepted", escrowState: "opened", ledger: [OPEN] });
   });
+
+  describe("release with a dispute", () => {
+    // Opened before delivery, so Bid.status moved on to `delivered` regardless.
+    const openDispute = (status: "open" | "under_review" = "open") =>
+      db.prisma.dispute.create({ data: { bidId, openedBy: env.shopperId, reason: "no_show", status } });
+    let before: Awaited<ReturnType<typeof balances>>;
+    let start: Awaited<ReturnType<typeof recorded>>;
+    beforeEach(async () => {
+      await prepare("release");
+      before = await balances();
+      start = await recorded();
+    });
+
+    it.each(["open", "under_review"] as const)("pays nothing and records nothing while it is %s", async (status) => {
+      await openDispute(status);
+      const send = vi.spyOn(server.attestorClient, "writeContract");
+      expect(await run.release()).toBe("held");
+      expect(send).not.toHaveBeenCalled();
+      expect(await recorded()).toEqual(start);
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("pays exactly once after it is resolved for the traveler", async () => {
+      const { id } = await openDispute();
+      expect(await run.release()).toBe("held");
+      await db.prisma.dispute.update({ where: { id }, data: { status: "resolved_release" } });
+      expect(await run.release()).toBe("released");
+      expect(await run.release()).toBe("not_releasable");
+      expect(await recorded()).toEqual(done.release.record);
+      expect(await moved(before)).toEqual(done.release.moved);
+    });
+
+    it("still holds when only one of two disputes is resolved", async () => {
+      const { id } = await openDispute();
+      await openDispute();
+      await db.prisma.dispute.update({ where: { id }, data: { status: "resolved_release" } });
+      expect(await run.release()).toBe("held");
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("can still be refunded by an admin", async () => {
+      disputeId = (await openDispute()).id;
+      expect(await run.release()).toBe("held");
+      await run.refund();
+      expect(await recorded()).toEqual(done.refund.record);
+      expect(await moved(before)).toEqual(done.refund.moved);
+      expect(await run.release()).toBe("not_releasable");
+    });
+
+    it("cannot be refunded from delivered without a dispute", async () => {
+      await expect(server.refundEscrowForBid(bidId)).rejects.toThrow(/Illegal bid transition/);
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("sees a dispute that was being opened when release started", async () => {
+      let release!: Promise<unknown>;
+      await db.prisma.$transaction(async (tx) => {
+        await tx.dispute.create({ data: { bidId, openedBy: env.shopperId, reason: "no_show" } });
+        release = run.release(); // the dispute is not committed yet
+        await new Promise((r) => setTimeout(r, 500));
+      });
+      expect(await release).toBe("held");
+      expect(await recorded()).toEqual(start);
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("makes a dispute wait for a release that is already paying", async () => {
+      const send = server.attestorClient.writeContract;
+      const order: string[] = [];
+      let dispute!: Promise<unknown>;
+      vi.spyOn(server.attestorClient, "writeContract").mockImplementationOnce((async (req: any) => {
+        dispute = openDispute().then(() => order.push("dispute"));
+        await new Promise((r) => setTimeout(r, 500));
+        order.push("pay");
+        return send(req);
+      }) as any);
+      expect(await run.release()).toBe("released");
+      await dispute;
+      expect(order).toEqual(["pay", "dispute"]);
+      expect(await recorded()).toEqual(done.release.record);
+      expect(await moved(before)).toEqual(done.release.moved);
+    });
+  });
 });

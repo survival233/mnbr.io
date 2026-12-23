@@ -113,7 +113,7 @@ const USDC = getAddress(env.USDC_ADDRESS!);
 // ── platform imports AFTER env is final (settlement config parses at import) ─
 const { appRouter } = await import("../../api/src/server/routers/_app.js");
 const { prisma } = await import("@manebra/db");
-const { onReleaseScheduled, reconcileEscrows } = await import("@manebra/settlement/server");
+const { onReleaseScheduled, reconcileEscrows, DISPUTE_WINDOW_MS } = await import("@manebra/settlement/server");
 const { onChainToMirror, centsToUsdc, HandoverEscrowAbi } = await import("@manebra/settlement");
 const { isFundsHeld } = await import("@manebra/shared");
 const { rankTripsForItem } = await import("@manebra/agents/matching");
@@ -129,6 +129,16 @@ const chainState = async (escrowId: string) =>
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const json = (o: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(o, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
 const fail = (msg: string) => ({ content: [{ type: "text" as const, text: `ERROR: ${msg}` }], isError: true as const });
+
+/**
+ * True only for an anvil/hardhat node on this machine. The chain id proves nothing (local
+ * chains reuse Base Sepolia's), and a localhost URL may be a real node or a tunnel to one.
+ */
+async function isDevChain(): Promise<boolean> {
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(env.RPC_URL!).hostname)) return false;
+  const version = await pub.request({ method: "web3_clientVersion" }).catch(() => "");
+  return /^(anvil|hardhat)/i.test(version);
+}
 
 async function bidView(bidId: string) {
   const b = await prisma.bid.findUniqueOrThrow({ where: { id: bidId }, include: { itemRequest: true, ledgerEntries: true } });
@@ -380,11 +390,19 @@ server.registerTool("confirm_handover", {
 });
 
 server.registerTool("release_escrow", {
-  description: "Execute the post-dispute-window release NOW (the Inngest step body, invoked directly instead of waiting 48h). Pays traveler + treasury on-chain.",
+  description: "Execute the post-dispute-window release (the Inngest step body, invoked directly). Pays traveler + treasury on-chain. Refused while a dispute is unresolved. The 48h dispute window can be skipped only on a local dev chain.",
   inputSchema: { bidId: z.string().uuid() },
 }, async (a) => {
-  await onReleaseScheduled(a.bidId);
-  return json(await bidView(a.bidId));
+  // MCP callers are not authenticated, so they must not be able to cut the dispute window short.
+  if (!(await isDevChain())) {
+    const { deliveredAt } = await prisma.bid.findUniqueOrThrow({ where: { id: a.bidId } });
+    if (!deliveredAt) return fail("bid has not been delivered");
+    const opensAt = deliveredAt.getTime() + DISPUTE_WINDOW_MS;
+    if (Date.now() < opensAt) return fail(`dispute window is open until ${new Date(opensAt).toISOString()}`);
+  }
+  const outcome = await onReleaseScheduled(a.bidId);
+  if (outcome === "held") return fail("bid has an unresolved dispute; nothing was paid");
+  return json({ outcome, ...(await bidView(a.bidId)) });
 });
 
 // MCP callers are not authenticated, so this only opens the dispute. Refunding needs a
