@@ -9,6 +9,8 @@ export {
   scheduleEscrowRelease,
   onReleaseScheduled,
   refundEscrowForBid,
+  isRefundedOnChain,
+  DisputeAlreadyResolvedError,
   DISPUTE_WINDOW_MS,
   type ReleaseOutcome,
 } from "./handover-seam";

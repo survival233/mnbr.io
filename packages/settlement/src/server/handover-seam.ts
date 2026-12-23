@@ -22,7 +22,7 @@
 import { prisma, type Prisma } from "@manebra/db";
 import { assertTransition, type BidStatus } from "@manebra/shared";
 import { bidIdToEscrowId } from "../core/escrow-id";
-import { signRelease, signRefund, attestorClient } from "./attestor";
+import { signRelease, signRefund, attestorClient, settlementPublicClient } from "./attestor";
 import { OnChainEscrowState } from "../core/escrow-state";
 import { escrowContract, transitionEscrow } from "./escrow-tx";
 import { settlementRows } from "./settlement-ledger";
@@ -35,12 +35,16 @@ export const DISPUTE_WINDOW_MS = 48 * 60 * 60 * 1000;
 /**
  * Called from the handover router immediately after the `arrived → delivered`
  * transition commits (code already verified by the router — do NOT re-verify here).
- * Moves no money; opens the dispute window.
+ * Moves no money; opens the dispute window. `notBefore` (epoch ms) is for re-sending
+ * after a dispute: it must not be earlier than the end of the original window.
  */
-export async function scheduleEscrowRelease(bidId: string): Promise<void> {
+export async function scheduleEscrowRelease(
+  bidId: string,
+  notBefore = Date.now() + DISPUTE_WINDOW_MS,
+): Promise<void> {
   await inngest.send({
     name: "settlement/escrow.release.scheduled",
-    data: { bidId, notBefore: Date.now() + DISPUTE_WINDOW_MS },
+    data: { bidId, notBefore },
   });
 }
 
@@ -52,7 +56,7 @@ export async function scheduleEscrowRelease(bidId: string): Promise<void> {
 export type ReleaseOutcome = "released" | "held" | "not_releasable";
 
 /** Longer than transitionEscrow waits for a confirmation, so the lock outlives the payment. */
-const RELEASE_TX = { maxWait: 10_000, timeout: 90_000 };
+const SETTLE_TX = { maxWait: 10_000, timeout: 90_000 };
 
 /**
  * A dispute can be opened before delivery without moving Bid.status, so the rows
@@ -105,7 +109,33 @@ export async function onReleaseScheduled(bidId: string): Promise<ReleaseOutcome>
       data: settlementRows(bid, "released", txHash, resumed ? { resumedEscrow: true } : {}),
     });
     return "released";
-  }, RELEASE_TX);
+  }, SETTLE_TX);
+}
+
+/** Another admin decided this dispute for the traveler first. */
+export class DisputeAlreadyResolvedError extends Error {
+  constructor() {
+    super("dispute has already been resolved another way");
+    this.name = "DisputeAlreadyResolvedError";
+  }
+}
+
+/**
+ * True if the chain shows the shopper refunded, or about to be. The DB can lag: a refund
+ * may land without being recorded, or still be waiting for a block after its caller gave up.
+ */
+export async function isRefundedOnChain(bidId: string): Promise<boolean> {
+  const states = await Promise.all(
+    (["latest", "pending"] as const).map((blockTag) =>
+      settlementPublicClient.readContract({
+        ...escrowContract,
+        functionName: "stateOf",
+        args: [bidIdToEscrowId(bidId)],
+        blockTag,
+      }),
+    ),
+  );
+  return states.some((state) => state === OnChainEscrowState.Refunded);
 }
 
 /**
@@ -113,32 +143,41 @@ export async function onReleaseScheduled(bidId: string): Promise<ReleaseOutcome>
  * with an unresolved dispute; the admin resolution maps it to `refunded`. Full total
  * returns to the shopper; Manebra forgoes commission (contract enforces this).
  * Returns only once the refund is confirmed on-chain and recorded; safe to repeat.
+ * Holds the bid row like onReleaseScheduled, so a dispute being resolved for the
+ * traveler at the same moment either wins outright or sees the refund. Pass the dispute
+ * being resolved: the caller's own check ran before the lock and may be out of date.
  */
-export async function refundEscrowForBid(bidId: string): Promise<void> {
-  const bid = await prisma.bid.findUniqueOrThrow({ where: { id: bidId } });
-  if (bid.status === "refunded" && bid.escrowState === "refunded") return; // already done
-  // Delivered with an unresolved dispute counts as disputed: release is holding the money
-  // for that dispute, so the admin must be able to refund it.
-  const disputed = bid.status === "delivered" && (await hasBlockingDispute(prisma, bidId));
-  assertTransition(disputed ? "disputed" : (bid.status as BidStatus), "refunded", "admin"); // throws → surface as 409
-  // "refunded" here means reconciliation healed the mirror but Bid.status is still ours to move.
-  if (bid.escrowState !== "funded" && bid.escrowState !== "refunded") {
-    throw new Error(`escrow for bid ${bidId} is ${bid.escrowState}, not funded`);
-  }
-
-  const escrowId = bidIdToEscrowId(bidId);
-  const { txHash, resumed } = await transitionEscrow(escrowId, OnChainEscrowState.Refunded, async () => {
-    const { deadline, signature } = await signRefund(escrowId);
-    return attestorClient.writeContract({
-      ...escrowContract,
-      functionName: "refund",
-      args: [escrowId, deadline, signature],
-    });
-  });
-
+export async function refundEscrowForBid(bidId: string, disputeId?: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
-    const { count } = await tx.bid.updateMany({
-      where: { id: bidId, status: bid.status },
+    await tx.$queryRaw`SELECT 1 FROM bids WHERE id = ${bidId}::uuid FOR UPDATE`;
+    if (disputeId) {
+      const { status } = await tx.dispute.findUniqueOrThrow({ where: { id: disputeId } });
+      // resolved_refund is a repeat of the same decision.
+      if (status !== "open" && status !== "resolved_refund") throw new DisputeAlreadyResolvedError();
+    }
+    const bid = await tx.bid.findUniqueOrThrow({ where: { id: bidId } });
+    if (bid.status === "refunded" && bid.escrowState === "refunded") return; // already done
+    // Delivered with an unresolved dispute counts as disputed: release is holding the money
+    // for that dispute, so the admin must be able to refund it.
+    const disputed = bid.status === "delivered" && (await hasBlockingDispute(tx, bidId));
+    assertTransition(disputed ? "disputed" : (bid.status as BidStatus), "refunded", "admin"); // throws → surface as 409
+    // "refunded" here means reconciliation healed the mirror but Bid.status is still ours to move.
+    if (bid.escrowState !== "funded" && bid.escrowState !== "refunded") {
+      throw new Error(`escrow for bid ${bidId} is ${bid.escrowState}, not funded`);
+    }
+
+    const escrowId = bidIdToEscrowId(bidId);
+    const { txHash, resumed } = await transitionEscrow(escrowId, OnChainEscrowState.Refunded, async () => {
+      const { deadline, signature } = await signRefund(escrowId);
+      return attestorClient.writeContract({
+        ...escrowContract,
+        functionName: "refund",
+        args: [escrowId, deadline, signature],
+      });
+    });
+
+    await tx.bid.update({
+      where: { id: bidId },
       data: {
         status: "refunded",
         refundedAt: new Date(),
@@ -146,11 +185,10 @@ export async function refundEscrowForBid(bidId: string): Promise<void> {
         ...(txHash ? { escrowSettleTxHash: txHash } : {}), // keep the hash reconciliation found
       },
     });
-    if (count !== 1) return; // a concurrent call recorded it
     // Reconciliation may already have written the ledger row.
     if (await tx.payoutLedger.findFirst({ where: { bidId, type: "escrow_refund" } })) return;
     await tx.payoutLedger.createMany({
       data: settlementRows(bid, "refunded", txHash, resumed ? { resumedEscrow: true } : {}),
     });
-  });
+  }, SETTLE_TX);
 }

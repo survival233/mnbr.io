@@ -8,6 +8,10 @@ import { bidIdToEscrowId, centsToUsdc } from "@manebra/settlement";
 import type { Address } from "viem";
 import { integrationEnabled, setupIntegration, TREASURY, usdcAbi, WALLET_SEED } from "./integration-harness.js";
 
+// No Inngest server here: record what would be sent; tests run the release step themselves.
+const inngestSend = vi.hoisted(() => vi.fn(async (_event: unknown) => {}));
+vi.mock("inngest", () => ({ Inngest: class { send = inngestSend; } }));
+
 type Step = "fund" | "release" | "refund";
 const SUBTOTAL = centsToUsdc(12_000);
 const FEE = centsToUsdc(1_200);
@@ -24,6 +28,7 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
   let disputeId: string;
   let bidId: string;
   let refundAs: (userId: string) => Promise<unknown>;
+  let resolveReleaseAs: (userId: string, disputeId: string) => Promise<unknown>;
 
   beforeAll(async () => {
     env = await setupIntegration();
@@ -34,6 +39,10 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     const { disputesRouter } = await import("./disputes.js");
     refundAs = (userId) =>
       disputesRouter.createCaller({ prisma: db.prisma, userId }).resolveRefund({ bidId, disputeId, notes: "test" });
+    resolveReleaseAs = (userId, id) =>
+      disputesRouter
+        .createCaller({ prisma: db.prisma, userId })
+        .resolveRelease({ bidId, disputeId: id, notes: "for the traveler" });
     const wallets = server.localWalletProvider(WALLET_SEED);
     shopper = (await wallets.getOrCreateWallet(env.shopperId, "shopper_agent")).address;
     traveler = (await wallets.getOrCreateWallet(env.travelerId, "traveler_agent")).address;
@@ -336,6 +345,157 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
       await dispute;
       expect(order).toEqual(["pay", "dispute"]);
       expect(await recorded()).toEqual(done.release.record);
+      expect(await moved(before)).toEqual(done.release.moved);
+    });
+  });
+
+  describe("resolving a dispute for the traveler", () => {
+    const HOUR = 3600_000;
+    const dispute = async () =>
+      (await db.prisma.dispute.create({ data: { bidId, openedBy: env.shopperId, reason: "no_show" } })).id;
+    const disputeRow = (id: string) => db.prisma.dispute.findUniqueOrThrow({ where: { id } });
+    const setBid = (data: object) => db.prisma.bid.update({ where: { id: bidId }, data });
+    const deliveredAt = new Date(Date.now() - 72 * HOUR);
+    let before: Awaited<ReturnType<typeof balances>>;
+    let start: Awaited<ReturnType<typeof recorded>>;
+    let id: string;
+    beforeEach(async () => {
+      await prepare("release");
+      await setBid({ status: "disputed", deliveredAt });
+      id = await dispute();
+      before = await balances();
+      start = await recorded();
+      inngestSend.mockClear();
+    });
+
+    it("moves no money itself, then the release pays exactly once", async () => {
+      expect(await run.release()).toBe("held");
+      await resolveReleaseAs(env.adminId, id);
+      expect(await disputeRow(id)).toMatchObject({
+        status: "resolved_release", resolvedBy: env.adminId, resolutionNotes: "for the traveler",
+        resolvedAt: expect.any(Date),
+      });
+      expect(await recorded()).toEqual({ ...start, status: "delivered" });
+      expect((await db.prisma.bid.findUniqueOrThrow({ where: { id: bidId } })).deliveredAt).toEqual(deliveredAt);
+      expect(await moved(before)).toEqual(none);
+
+      // The original run and the re-sent one may overlap.
+      const outcomes = await Promise.all([run.release(), run.release(), run.release()]);
+      expect(outcomes.sort()).toEqual(["not_releasable", "not_releasable", "released"]);
+      expect(await recorded()).toEqual(done.release.record);
+      expect(await moved(before)).toEqual(done.release.moved);
+    });
+
+    it("never schedules the payout before the 48h window ends", async () => {
+      const recent = new Date(Date.now() - 10 * HOUR);
+      await setBid({ deliveredAt: recent });
+      await resolveReleaseAs(env.adminId, id);
+      expect(inngestSend.mock.calls).toEqual([
+        [{ name: "settlement/escrow.release.scheduled", data: { bidId, notBefore: recent.getTime() + 48 * HOUR } }],
+      ]);
+    });
+
+    it("pays nothing until every dispute is resolved", async () => {
+      const other = await dispute();
+      await resolveReleaseAs(env.adminId, id);
+      expect(await run.release()).toBe("held");
+      expect(await moved(before)).toEqual(none);
+      await resolveReleaseAs(env.adminId, other);
+      expect(await run.release()).toBe("released");
+      expect(await recorded()).toEqual(done.release.record);
+      expect(await moved(before)).toEqual(done.release.moved);
+    });
+
+    it.each(["shopperId", "travelerId"] as const)("does not let the bid's own %s do it", async (party) => {
+      await expect(resolveReleaseAs(env[party], id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(await disputeRow(id)).toMatchObject({ status: "open", resolvedBy: null });
+      expect(await recorded()).toEqual(start);
+      expect(await run.release()).toBe("held");
+    });
+
+    it("does not pay a bid that is still on its way", async () => {
+      await setBid({ status: "in_transit", deliveredAt: null });
+      await resolveReleaseAs(env.adminId, id);
+      expect(await recorded()).toEqual({ ...start, status: "in_transit" });
+      expect(inngestSend).not.toHaveBeenCalled();
+      expect(await run.release()).toBe("not_releasable");
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("changes nothing when a disputed bid was never delivered", async () => {
+      await setBid({ deliveredAt: null });
+      await expect(resolveReleaseAs(env.adminId, id)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await disputeRow(id)).status).toBe("open");
+      expect(await recorded()).toEqual(start);
+    });
+
+    it("accepts one of several simultaneous attempts", async () => {
+      const results = await Promise.allSettled(Array.from({ length: 4 }, () => resolveReleaseAs(env.adminId, id)));
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(inngestSend).toHaveBeenCalledTimes(1);
+    });
+
+    it("loses cleanly to a refund that is already under way", async () => {
+      disputeId = id;
+      const send = server.attestorClient.writeContract;
+      let release!: Promise<unknown>;
+      vi.spyOn(server.attestorClient, "writeContract").mockImplementationOnce((async (req: any) => {
+        release = resolveReleaseAs(env.adminId, id).then(() => "resolved", (e) => e.code);
+        await new Promise((r) => setTimeout(r, 500));
+        return send(req);
+      }) as any);
+      await run.refund();
+      expect(await release).toBe("CONFLICT");
+      expect((await disputeRow(id)).status).toBe("resolved_refund");
+      expect(await recorded()).toEqual(done.refund.record);
+      expect(await moved(before)).toEqual(done.refund.moved);
+    });
+
+    it("beats a refund that checked the dispute first but had not locked the bid", async () => {
+      await setBid({ status: "in_transit", deliveredAt: null }); // refundable without a dispute
+      const { disputesRouter } = await import("./disputes.js");
+      const dispute = {
+        update: db.prisma.dispute.update,
+        findUnique: async (args: any) => {
+          const seen = await db.prisma.dispute.findUnique(args);
+          await resolveReleaseAs(env.adminId, id); // commits between the refund's check and its lock
+          return seen;
+        },
+      };
+      const prisma = new Proxy(db.prisma, { get: (t: any, key) => (key === "dispute" ? dispute : t[key]) });
+      const refund = disputesRouter.createCaller({ prisma, userId: env.adminId }).resolveRefund({ bidId, disputeId: id, notes: "" });
+      await expect(refund).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await disputeRow(id)).status).toBe("resolved_release");
+      expect(await recorded()).toEqual({ ...start, status: "in_transit" });
+      expect(await moved(before)).toEqual(none);
+    });
+
+    it("refuses after a refund that landed but was not recorded, which can then finish", async () => {
+      disputeId = id;
+      await env.withFailingSave(bidId, () => expect(run.refund()).rejects.toThrow());
+      await expect(resolveReleaseAs(env.adminId, id)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await disputeRow(id)).status).toBe("open");
+      await run.refund();
+      expect(await recorded()).toEqual(done.refund.record);
+      expect(await moved(before)).toEqual(done.refund.moved);
+    });
+
+    it("refuses while a refund is sent but unconfirmed", async () => {
+      disputeId = id;
+      const client = server.settlementPublicClient;
+      const wait = client.waitForTransactionReceipt;
+      vi.spyOn(client, "waitForTransactionReceipt").mockImplementation((a) => wait({ ...a, timeout: 300 }));
+      await env.anvil("evm_setAutomine", [false]);
+      await expect(run.refund()).rejects.toThrow(/not confirmed yet/);
+      await expect(resolveReleaseAs(env.adminId, id)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await recorded()).toEqual(start);
+      await env.anvil("evm_mine");
+    });
+
+    it("beats a refund that starts after it", async () => {
+      await resolveReleaseAs(env.adminId, id);
+      await expect(server.refundEscrowForBid(bidId)).rejects.toThrow(/Illegal bid transition/);
+      expect(await run.release()).toBe("released");
       expect(await moved(before)).toEqual(done.release.moved);
     });
   });
