@@ -15,6 +15,7 @@
  * use. When DATABASE_URL is unset, callers get an in-memory store (dev + tests).
  */
 import { createHash } from "node:crypto";
+import { provisioner } from "./provision";
 
 type Prisma = import("@prisma/client").PrismaClient;
 
@@ -102,11 +103,8 @@ async function getPrisma(): Promise<Prisma> {
   return prisma;
 }
 
-let ensured = false;
-async function ensure(prisma: Prisma): Promise<void> {
-  if (ensured) return;
-  await prisma.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS "idempotency_keys" (
+const ensure = provisioner([
+  `CREATE TABLE IF NOT EXISTS "idempotency_keys" (
       "actor" VARCHAR(255) NOT NULL,
       "key" VARCHAR(255) NOT NULL,
       "digest" VARCHAR(64) NOT NULL,
@@ -114,12 +112,9 @@ async function ensure(prisma: Prisma): Promise<void> {
       "response" JSONB,
       "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT "idempotency_keys_pkey" PRIMARY KEY ("actor", "key")
-    )`);
-  await prisma.$executeRawUnsafe(
-    `CREATE INDEX IF NOT EXISTS "idempotency_keys_created_at_idx" ON "idempotency_keys"("created_at")`,
-  );
-  ensured = true;
-}
+    )`,
+  `CREATE INDEX IF NOT EXISTS "idempotency_keys_created_at_idx" ON "idempotency_keys"("created_at")`,
+]);
 
 /** Postgres-backed idempotency store. Requires DATABASE_URL. */
 export function pgIdemStore(): IdemStore {
@@ -128,30 +123,35 @@ export function pgIdemStore(): IdemStore {
       if (!idempotencyConfigured()) throw new Error("idempotency: no DATABASE_URL");
       const prisma = await getPrisma();
       await ensure(prisma);
-      // Atomic claim: ON CONFLICT DO NOTHING returns 1 only if WE inserted.
-      const inserted = await prisma.$executeRawUnsafe(
-        `INSERT INTO "idempotency_keys" ("actor", "key", "digest", "status")
-         VALUES ($1, $2, $3, 'pending')
-         ON CONFLICT ("actor", "key") DO NOTHING`,
-        actor,
-        key,
-        digest,
-      );
-      if (inserted === 1) return { claimed: true };
-      const rows = await prisma.$queryRawUnsafe<
-        Array<{ digest: string; status: IdemStatus; response: unknown }>
-      >(
-        `SELECT "digest", "status", "response" FROM "idempotency_keys" WHERE "actor" = $1 AND "key" = $2`,
-        actor,
-        key,
-      );
-      const row = rows?.[0];
-      // The row vanished between INSERT and SELECT (concurrent release): treat as won.
-      if (!row) return { claimed: true };
-      return {
-        claimed: false,
-        record: { digest: row.digest, status: row.status, response: row.response ?? undefined },
-      };
+      for (let attempt = 0; attempt < 5; attempt++) {
+        // Atomic claim: ON CONFLICT DO NOTHING returns 1 only if WE inserted.
+        const inserted = await prisma.$executeRawUnsafe(
+          `INSERT INTO "idempotency_keys" ("actor", "key", "digest", "status")
+           VALUES ($1, $2, $3, 'pending')
+           ON CONFLICT ("actor", "key") DO NOTHING`,
+          actor,
+          key,
+          digest,
+        );
+        if (inserted === 1) return { claimed: true };
+        const rows = await prisma.$queryRawUnsafe<
+          Array<{ digest: string; status: IdemStatus; response: unknown }>
+        >(
+          `SELECT "digest", "status", "response" FROM "idempotency_keys" WHERE "actor" = $1 AND "key" = $2`,
+          actor,
+          key,
+        );
+        const row = rows?.[0];
+        if (row) {
+          return {
+            claimed: false,
+            record: { digest: row.digest, status: row.status, response: row.response ?? undefined },
+          };
+        }
+        // Released between INSERT and SELECT. We hold no row, so compete for it
+        // again; assuming we won would let two callers run compute.
+      }
+      throw new IdempotencyInProgress();
     },
     async complete(actor, key, response): Promise<void> {
       if (!idempotencyConfigured()) throw new Error("idempotency: no DATABASE_URL");

@@ -3,6 +3,7 @@
 export { settlementConfig } from "./config";
 export { attestorClient, settlementPublicClient, signRelease, signRefund } from "./attestor";
 export { operatorClient } from "./operator";
+export { openOrResumeEscrow, EscrowNotResumableError, type EscrowTerms } from "./open-escrow";
 export { scheduleEscrowRelease, onReleaseScheduled, refundEscrowForBid } from "./handover-seam";
 export { reconcileEscrows, type ReconcileReport, type ReconcileOptions } from "./reconcile";
 export type { AgentWallet, WalletProvider, AgentRole } from "./wallets/types";

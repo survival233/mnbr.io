@@ -11,7 +11,7 @@
  */
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { idempotent, withOutbox } from "@manebra/db";
+import { idempotent, IdempotencyConflict, IdempotencyInProgress, withOutbox } from "@manebra/db";
 import {
   computeFees,
   assertTransition,
@@ -24,13 +24,13 @@ import {
   type BidStatus,
 } from "@manebra/shared";
 import { bidIdToEscrowId, centsToUsdc } from "@manebra/settlement";
-import { operatorClient, settlementConfig } from "@manebra/settlement/server";
-import { HandoverEscrowAbi } from "@manebra/settlement/abi";
+import { EscrowNotResumableError, openOrResumeEscrow } from "@manebra/settlement/server";
 import { router, verifiedProcedure } from "../trpc.js";
 import { getWalletProvider } from "../wallets.js";
 
 const ACTIVE_BID_STATUSES: BidStatus[] = ["funded", "purchased", "in_transit", "arrived"];
 const ESCROW_RECLAIM_WINDOW_S = 14 * 24 * 3600; // shopper can reclaim if flow stalls
+const PENDING_BID_TTL_S = 72 * 3600;
 
 export const bidsRouter = router({
   /** Traveler places a bid on an open item request. (Original gates, unchanged.) */
@@ -88,7 +88,7 @@ export const bidsRouter = router({
           totalCents: fees.totalCents,
           currency: fees.currency,
           promisedDeliveryDate: input.promisedDeliveryDate,
-          expiresAt: new Date(Date.now() + 72 * 3600 * 1000), // pending only
+          expiresAt: new Date(Date.now() + PENDING_BID_TTL_S * 1000), // pending only
         },
       });
     }),
@@ -137,29 +137,38 @@ export const bidsRouter = router({
 
           // Open escrow with SERVER-COMPUTED terms frozen on the bid (computeFees output).
           const escrowId = bidIdToEscrowId(bid.id);
-          // open() is onlyOperator — must not use the attestor key when roles differ (Sepolia).
-          const txHash = await operatorClient.writeContract({
-            address: settlementConfig.escrowAddress,
-            abi: HandoverEscrowAbi,
-            functionName: "open",
-            args: [
+          // Resumes an escrow left behind by an earlier attempt that failed to save.
+          const { txHash, resumed } = await openOrResumeEscrow(
+            {
               escrowId,
-              shopperW.address,
-              travelerW.address,
-              centsToUsdc(bid.itemCostCentsSnapshot + bid.travelerFeeCents), // subtotal → traveler
-              centsToUsdc(bid.commissionCents), // commission → treasury
-              BigInt(Math.floor(Date.now() / 1000) + ESCROW_RECLAIM_WINDOW_S),
-            ],
+              payer: shopperW.address,
+              payee: travelerW.address,
+              payeeAmount: centsToUsdc(bid.itemCostCentsSnapshot + bid.travelerFeeCents), // subtotal → traveler
+              feeAmount: centsToUsdc(bid.commissionCents), // commission → treasury
+            },
+            {
+              windowSeconds: ESCROW_RECLAIM_WINDOW_S,
+              // Any retry within the bid's own lifetime still leaves this much.
+              minRemainingSeconds: ESCROW_RECLAIM_WINDOW_S - PENDING_BID_TTL_S,
+            },
+          ).catch((e: unknown) => {
+            if (e instanceof EscrowNotResumableError) {
+              throw new TRPCError({ code: "CONFLICT", message: e.message, cause: e });
+            }
+            throw e;
           });
 
           // Mirror the on-chain open and record the ledger entry, emitting ONE
           // domain event in the SAME transaction (outbox → exactly-once).
           await withOutbox(async ({ emit, tx }) => {
             const db = tx ?? ctx.prisma;
-            await db.bid.update({
-              where: { id: bid.id },
+            // Compare-and-set: concurrent accepts can share one escrow, but only
+            // one may record it.
+            const { count } = await db.bid.updateMany({
+              where: { id: bid.id, status: bid.status },
               data: { status: "accepted", escrowId, escrowState: "opened" },
             });
+            if (count !== 1) throw new TRPCError({ code: "CONFLICT", message: "Bid was already accepted." });
             await db.payoutLedger.create({
               data: {
                 bidId: bid.id,
@@ -168,6 +177,7 @@ export const bidsRouter = router({
                 currency: bid.currency,
                 onchainTxHash: txHash,
                 status: "succeeded",
+                ...(resumed ? { metadata: { resumedEscrow: true } } : {}),
               },
             });
             emit("bid.accepted", {
@@ -183,6 +193,11 @@ export const bidsRouter = router({
 
           return { status: "accepted" as const, escrowId };
         },
+      }).catch((e: unknown) => {
+        if (e instanceof IdempotencyConflict || e instanceof IdempotencyInProgress) {
+          throw new TRPCError({ code: "CONFLICT", message: e.message, cause: e });
+        }
+        throw e;
       }),
     ),
 });

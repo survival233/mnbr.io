@@ -13,6 +13,7 @@
  * events (single-process, atomic with the in-memory state change).
  */
 import { randomUUID } from "node:crypto";
+import { provisioner } from "./provision";
 
 type Prisma = import("@prisma/client").PrismaClient;
 type TxClient = import("@prisma/client").Prisma.TransactionClient;
@@ -55,24 +56,18 @@ async function getPrisma(): Promise<Prisma> {
   return prisma;
 }
 
-let ensured = false;
-async function ensure(prisma: Prisma): Promise<void> {
-  if (ensured) return;
-  await prisma.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS "event_outbox" (
+const ensure = provisioner([
+  `CREATE TABLE IF NOT EXISTS "event_outbox" (
       "id" TEXT NOT NULL,
       "topic" VARCHAR(128) NOT NULL,
       "payload" JSONB NOT NULL,
       "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "published_at" TIMESTAMPTZ,
       CONSTRAINT "event_outbox_pkey" PRIMARY KEY ("id")
-    )`);
+    )`,
   // Partial index: the publisher only ever scans the unpublished tail.
-  await prisma.$executeRawUnsafe(
-    `CREATE INDEX IF NOT EXISTS "event_outbox_unpublished_idx" ON "event_outbox"("created_at") WHERE "published_at" IS NULL`,
-  );
-  ensured = true;
-}
+  `CREATE INDEX IF NOT EXISTS "event_outbox_unpublished_idx" ON "event_outbox"("created_at") WHERE "published_at" IS NULL`,
+]);
 
 /** Postgres-backed outbox. Requires DATABASE_URL. */
 export function pgOutboxStore(): OutboxStore {
@@ -87,8 +82,10 @@ export function pgOutboxStore(): OutboxStore {
           pending.push({ id: randomUUID(), topic, payload });
         const result = await work({ emit, tx });
         for (const e of pending) {
+          // clock_timestamp(), not CURRENT_TIMESTAMP: the latter is fixed for the
+          // whole transaction, which would leave sibling events unordered.
           await tx.$executeRawUnsafe(
-            `INSERT INTO "event_outbox" ("id", "topic", "payload") VALUES ($1, $2, $3::jsonb)`,
+            `INSERT INTO "event_outbox" ("id", "topic", "payload", "created_at") VALUES ($1, $2, $3::jsonb, clock_timestamp())`,
             e.id,
             e.topic,
             JSON.stringify(e.payload ?? null),
