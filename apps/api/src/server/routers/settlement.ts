@@ -97,14 +97,11 @@ export const settlementRouter = router({
         }
 
         // Relay (platform pays gas; the shopper sent zero transactions).
-        const v = parseInt(auth.signature.slice(130, 132), 16);
-        const r = auth.signature.slice(0, 66) as `0x${string}`;
-        const s = ("0x" + auth.signature.slice(66, 130)) as `0x${string}`;
         return attestorClient.writeContract({
           address: settlementConfig.escrowAddress,
           abi: HandoverEscrowAbi,
           functionName: "fundWithAuthorization",
-          args: [escrowId, auth.validAfter, auth.validBefore, auth.nonce, v, r, s],
+          args: [escrowId, auth.validAfter, auth.validBefore, auth.nonce, auth.signature],
         });
       }).catch(rethrowEscrowError);
 

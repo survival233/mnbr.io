@@ -126,14 +126,11 @@ export async function fundLocalEscrow(input: {
     validBefore: BigInt(nowS + 900),
   });
   const fSig = await shopperAgent.signTypedData(auth);
-  const v = parseInt(fSig.slice(130, 132), 16);
-  const r = fSig.slice(0, 66) as Hex;
-  const s = ("0x" + fSig.slice(66, 130)) as Hex;
   const fundTxHash = await operator.writeContract({
     address: escrowAddr,
     abi: A.HandoverEscrow.abi,
     functionName: "fundWithAuthorization",
-    args: [escrowId, 0n, BigInt(nowS + 900), nonce, v, r, s],
+    args: [escrowId, 0n, BigInt(nowS + 900), nonce, fSig],
   });
   await pub.waitForTransactionReceipt({ hash: fundTxHash });
 

@@ -2,7 +2,7 @@
  * Pure builder for the EIP-3009 ReceiveWithAuthorization typed data that funds
  * the escrow gaslessly. The payer's agent wallet signs this OFFLINE (zero ETH,
  * no approve tx); any relayer submits it via escrow.fundWithAuthorization.
- * Native USDC on Base supports EIP-3009; the domain fields must be read from
+ * Native USDC supports EIP-3009; the domain fields must be read from
  * the token contract (EIP-5267 eip712Domain()), never hardcoded.
  */
 import type { Address, Hex, TypedDataDomain } from "viem";

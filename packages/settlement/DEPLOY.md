@@ -1,4 +1,22 @@
-# Deploy to Base Sepolia (the sandbox)
+# Deploy to a test network
+
+The same contract runs on Base and Avalanche, deployed once per network. With the roles below in
+`contracts/.env.deploy` and a little test coin in the deployer, operator and attestor wallets:
+
+```bash
+bash scripts/deploy-testnet.sh base        # or: avalanche
+```
+
+Then set `SETTLEMENT_CHAIN`, `RPC_URL`, `USDC_ADDRESS` and `HANDOVER_ESCROW_ADDRESS` as it prints. One
+running system uses one network. Finish open orders before changing it: each settles where it was opened.
+
+Deployed:
+
+| Network | Escrow | Date |
+|---|---|---|
+| Base Sepolia (test) | `0x10c334015072F3de1118B5c1978e50334605a653` | 2026-12-23 |
+
+To add a network, see `src/server/chains.ts`. The rest of this page walks through Base by hand.
 
 Step 3. This deploys `HandoverEscrow` against Circle's testnet USDC and wires the
 `apps/api` attestor + reconciliation job to the live contract.
@@ -78,6 +96,9 @@ Audit the contract; get the legal opinion; move `OWNER` to a Safe multisig.
 The contract now has `fundWithAuthorization` (EIP-3009): the shopper's agent wallet signs
 offline and any relayer submits — **users never hold ETH**. Native USDC on Base supports
 EIP-3009; read the token's EIP-712 domain on-chain (EIP-5267 / name+version), never hardcode.
+
+`fundWithAuthorization` takes the signature as bytes, so shoppers can also pay from a smart-contract
+wallet (EIP-1271). The wallet must already be deployed on that network.
 
 Env additions (apps/api):
 ```

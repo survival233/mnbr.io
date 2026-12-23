@@ -8,7 +8,8 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-/// @dev EIP-3009 surface of USDC (supported by native USDC on Base).
+/// @dev EIP-3009 surface of native USDC (v2.2). `signature` may come from a plain key or,
+///      through EIP-1271, from a deployed smart-contract wallet.
 interface IERC3009 {
     function receiveWithAuthorization(
         address from,
@@ -17,9 +18,7 @@ interface IERC3009 {
         uint256 validAfter,
         uint256 validBefore,
         bytes32 nonce,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
+        bytes calldata signature
     ) external;
 }
 
@@ -181,21 +180,20 @@ contract HandoverEscrow is EIP712, ReentrancyGuard, Ownable {
     ///         offline (no ETH, no approve tx) and ANY relayer submits it. The token
     ///         enforces payee==this contract, so the authorization cannot be diverted;
     ///         we additionally bind it to the escrow's recorded payer and exact total.
+    ///         Works for plain-key and smart-contract wallets.
     function fundWithAuthorization(
         bytes32 escrowId,
         uint256 validAfter,
         uint256 validBefore,
         bytes32 nonce,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
+        bytes calldata signature
     ) external nonReentrant {
         Escrow storage e = escrows[escrowId];
         if (e.state != State.Opened) revert BadState();
         e.state = State.Funded;
         uint256 total = e.payeeAmount + e.feeAmount;
         IERC3009(address(usdc)).receiveWithAuthorization(
-            e.payer, address(this), total, validAfter, validBefore, nonce, v, r, s
+            e.payer, address(this), total, validAfter, validBefore, nonce, signature
         );
         emit EscrowFunded(escrowId, total);
     }

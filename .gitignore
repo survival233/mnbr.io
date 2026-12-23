@@ -46,3 +46,6 @@ apps/*/.relay-routing.json.tmp
 .traveler-sessions.json
 .traveler-sessions.json.tmp
 *.tsbuildinfo
+
+# Foundry deployment records
+packages/settlement/contracts/broadcast/

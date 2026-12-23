@@ -55,12 +55,11 @@ await new Promise<void>((r) => sink.listen(8288, "127.0.0.1", r));
 // ── Imports AFTER env is set (settlement config parses process.env at import) ──
 const { appRouter } = await import("../apps/api/src/server/routers/_app.js");
 const { prisma } = await import("@manebra/db");
-const { onReleaseScheduled, reconcileEscrows } = await import("@manebra/settlement/server");
+const { onReleaseScheduled, reconcileEscrows, settlementConfig } = await import("@manebra/settlement/server");
 const { onChainToMirror, centsToUsdc } = await import("@manebra/settlement");
 const { HandoverEscrowAbi } = await import("@manebra/settlement/abi");
 const { createPublicClient, createWalletClient, http, getAddress } = await import("viem");
 const { privateKeyToAccount } = await import("viem/accounts");
-const { baseSepolia } = await import("viem/chains");
 
 const ESCROW = getAddress(env.HANDOVER_ESCROW_ADDRESS!);
 const USDC = getAddress(env.USDC_ADDRESS!);
@@ -70,8 +69,8 @@ const MINTER = privateKeyToAccount(
     "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80") as `0x${string}`,
 );
 
-const publicClient = createPublicClient({ chain: baseSepolia, transport: http(env.RPC_URL) });
-const minterClient = createWalletClient({ account: MINTER, chain: baseSepolia, transport: http(env.RPC_URL) });
+const publicClient = createPublicClient({ chain: settlementConfig.chain, transport: http(env.RPC_URL) });
+const minterClient = createWalletClient({ account: MINTER, chain: settlementConfig.chain, transport: http(env.RPC_URL) });
 
 const erc20Abi = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },

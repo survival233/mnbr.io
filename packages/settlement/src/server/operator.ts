@@ -5,10 +5,9 @@
  */
 import { createWalletClient, http, type Account, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { base, baseSepolia } from "viem/chains";
 import { settlementConfig } from "./config";
 
-const CHAIN = settlementConfig.chainEnv === "mainnet" ? base : baseSepolia;
+const CHAIN = settlementConfig.chain;
 
 function makeOperatorAccount(): Account {
   const key = process.env.OPERATOR_PRIVATE_KEY as Hex | undefined;

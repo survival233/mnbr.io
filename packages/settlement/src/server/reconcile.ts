@@ -9,7 +9,6 @@
  */
 import { prisma, Prisma } from "@manebra/db";
 import { createPublicClient, http, type Hex } from "viem";
-import { base, baseSepolia } from "viem/chains";
 import { classifyDrift, onChainToMirror, type MirrorEscrowState } from "../core/escrow-state";
 import { settlementConfig } from "./config";
 import { settlementRows } from "./settlement-ledger";
@@ -17,7 +16,7 @@ import { HandoverEscrowAbi } from "../core/abi";
 
 import { inngest } from "./events";
 
-const CHAIN = settlementConfig.chainEnv === "mainnet" ? base : baseSepolia;
+const CHAIN = settlementConfig.chain;
 const publicClient = createPublicClient({ chain: CHAIN, transport: http(settlementConfig.rpcUrl) });
 const ESCROW = settlementConfig.escrowAddress;
 
