@@ -3,10 +3,10 @@ pragma solidity ^0.8.24;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @dev Test-only USDC stand-in: 6 decimals, open mint, and EIP-3009
-///      receiveWithAuthorization (mirroring real USDC, which supports it on Base).
+///      receiveWithAuthorization (mirroring real USDC v2.2, smart wallets included).
 ///      NEVER deploy to mainnet.
 contract MockUSDC is ERC20, EIP712 {
     // keccak256("ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)")
@@ -42,9 +42,7 @@ contract MockUSDC is ERC20, EIP712 {
         uint256 validAfter,
         uint256 validBefore,
         bytes32 nonce,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
+        bytes calldata signature
     ) external {
         require(to == msg.sender, "EIP3009: caller must be the payee");
         require(block.timestamp > validAfter, "EIP3009: authorization not yet valid");
@@ -56,7 +54,7 @@ contract MockUSDC is ERC20, EIP712 {
                 abi.encode(RECEIVE_WITH_AUTHORIZATION_TYPEHASH, from, to, value, validAfter, validBefore, nonce)
             )
         );
-        require(ECDSA.recover(digest, v, r, s) == from, "EIP3009: invalid signature");
+        require(SignatureChecker.isValidSignatureNow(from, digest, signature), "EIP3009: invalid signature");
 
         authorizationState[from][nonce] = true;
         emit AuthorizationUsed(from, nonce);

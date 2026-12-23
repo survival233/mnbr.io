@@ -3,6 +3,7 @@
  *   npm run contracts:build -w @manebra/settlement && anvil --chain-id 84532
  *   TEST_DATABASE_URL=<migrated throwaway db> TEST_RPC_URL=http://127.0.0.1:8545 \
  *     npx vitest run --no-file-parallelism
+ * For Avalanche: anvil --chain-id 43113 and SETTLEMENT_CHAIN=avalanche.
  * Files share one chain and signer, hence no parallelism. Use a separate database
  * from @manebra/db's integration tests, which drop tables.
  */
@@ -11,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { HandoverEscrowAbi } from "@manebra/settlement/abi";
 import { createPublicClient, createWalletClient, http, parseAbi, type Abi, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
+import { settlementNetwork, type SettlementChainName } from "../../../../../packages/settlement/src/server/chains.js";
 
 const url = process.env.TEST_DATABASE_URL?.trim();
 const rpc = process.env.TEST_RPC_URL?.trim();
@@ -20,6 +21,7 @@ for (const target of [url, rpc]) {
     throw new Error("TEST_DATABASE_URL and TEST_RPC_URL must be local and throwaway");
   }
 }
+const chain = settlementNetwork((process.env.SETTLEMENT_CHAIN ?? "base") as SettlementChainName, "testnet").chain;
 export const integrationEnabled = Boolean(url && rpc);
 
 // Anvil's public dev account #1: deployer, operator and attestor on the local chain.
@@ -42,8 +44,8 @@ const bytecode = (name: string): Hex =>
 /** Deploy fresh contracts, point the app's config at them, and seed one shopper, traveler, admin, trip and item. */
 export async function setupIntegration() {
   const account = privateKeyToAccount(DEV_KEY);
-  const wallet = createWalletClient({ account, chain: baseSepolia, transport: http(rpc) });
-  const reader = createPublicClient({ chain: baseSepolia, transport: http(rpc) });
+  const wallet = createWalletClient({ account, chain, transport: http(rpc) });
+  const reader = createPublicClient({ chain, transport: http(rpc) });
   const deploy = async (name: string, abi: Abi, args: unknown[]): Promise<Address> => {
     const hash = await wallet.deployContract({ abi, bytecode: bytecode(name), args } as any);
     return (await reader.waitForTransactionReceipt({ hash })).contractAddress!;

@@ -30,7 +30,7 @@ It needs its own service, because it holds the key that releases escrow. Do not 
 - Start: `npm run jobs`
 - Health check: `/health` (returns 503 until the jobs are loaded, so a deploy with bad settings does not go live)
 
-Settings: `DATABASE_URL`, `CHAIN_ENV`, `RPC_URL`, `HANDOVER_ESCROW_ADDRESS`, `ATTESTOR_PRIVATE_KEY`, `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY`, `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`.
+Settings: `DATABASE_URL`, `SETTLEMENT_CHAIN`, `CHAIN_ENV`, `RPC_URL`, `HANDOVER_ESCROW_ADDRESS`, `ATTESTOR_PRIVATE_KEY`, `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY`, `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`.
 
 Whatever sends events (the API) needs the same `INNGEST_EVENT_KEY`, and must not set `INNGEST_BASE_URL` to a local address.
 

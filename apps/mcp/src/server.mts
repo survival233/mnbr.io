@@ -68,7 +68,7 @@ import { createPublicClient, createWalletClient, http, getAddress, type Hex } fr
 import { mnemonicToAccount } from "viem/accounts";
 
 const MNEMONIC = "test test test test test test test test test test test junk"; // anvil dev accounts (public)
-const chain = { id: 84532, name: "local", nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [env.RPC_URL!] } } } as const;
+const chain = { id: env.SETTLEMENT_CHAIN === "avalanche" ? 43113 : 84532, name: "local", nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [env.RPC_URL!] } } } as const;
 const pub = createPublicClient({ chain, transport: http(env.RPC_URL) });
 const isLocal = /127\.0\.0\.1|localhost/.test(env.RPC_URL!);
 
@@ -76,7 +76,7 @@ async function ensureLocalChain() {
   try { await pub.getChainId(); return; } catch {}
   if (!isLocal) throw new Error(`cannot reach RPC_URL ${env.RPC_URL}`);
   log("starting anvil…");
-  spawn("anvil", ["--chain-id", "84532", "--silent"], { stdio: "ignore", detached: true }).unref();
+  spawn("anvil", ["--chain-id", String(chain.id), "--silent"], { stdio: "ignore", detached: true }).unref();
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 200));
     try { await pub.getChainId(); return; } catch {}

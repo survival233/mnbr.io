@@ -24,10 +24,9 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("viem", () => ({ createPublicClient: () => h.publicClient, http: () => ({}) }));
-vi.mock("viem/chains", () => ({ base: {}, baseSepolia: {} }));
 vi.mock("@manebra/db", () => ({ prisma: h.prisma, Prisma: {} }));
 vi.mock("./config", () => ({
-  settlementConfig: { chainEnv: "testnet", rpcUrl: "http://localhost:8545", escrowAddress: "0xESCROW" },
+  settlementConfig: { chain: {}, chainEnv: "testnet", rpcUrl: "http://localhost:8545", escrowAddress: "0xESCROW" },
 }));
 vi.mock("./events", () => ({ inngest: h.inngest }));
 

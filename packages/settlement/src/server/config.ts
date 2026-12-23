@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { getAddress, type Address, type Hex } from "viem";
+import { SETTLEMENT_CHAINS, settlementNetwork } from "./chains";
 
 const hexAddress = z.string().transform((v, ctx): Address => {
   try {
@@ -19,6 +20,8 @@ const hexAddress = z.string().transform((v, ctx): Address => {
 
 const schema = z
   .object({
+    /** Which network. Changing it while orders are open strands them: each settles where it was opened. */
+    SETTLEMENT_CHAIN: z.enum(SETTLEMENT_CHAINS).default("base"),
     CHAIN_ENV: z.enum(["testnet", "mainnet"]).default("testnet"),
     RPC_URL: z.string().url(),
     HANDOVER_ESCROW_ADDRESS: hexAddress,
@@ -36,6 +39,7 @@ const schema = z
 const parsed = schema.parse(process.env);
 
 export const settlementConfig = {
+  chain: settlementNetwork(parsed.SETTLEMENT_CHAIN, parsed.CHAIN_ENV).chain,
   chainEnv: parsed.CHAIN_ENV,
   rpcUrl: parsed.RPC_URL,
   escrowAddress: parsed.HANDOVER_ESCROW_ADDRESS,

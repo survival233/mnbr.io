@@ -10,14 +10,13 @@
  */
 import { createWalletClient, createPublicClient, http, type Account, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { base, baseSepolia } from "viem/chains";
 import {
   AttestationAction,
   buildHandoverAttestation,
 } from "../core/attestation";
 import { settlementConfig } from "./config";
 
-const CHAIN = settlementConfig.chainEnv === "mainnet" ? base : baseSepolia;
+const CHAIN = settlementConfig.chain;
 
 function makeAttestorAccount(): Account {
   if (settlementConfig.attestorPrivateKey) {

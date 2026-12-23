@@ -1,6 +1,7 @@
 // Server-only surface: holds keys, writes to chain, touches db/inngest.
 // NEVER import this from client or shared/pure code.
 export { settlementConfig } from "./config";
+export { SETTLEMENT_CHAINS, settlementNetwork, type SettlementChainName } from "./chains";
 export { attestorClient, settlementPublicClient, signRelease, signRefund } from "./attestor";
 export { operatorClient } from "./operator";
 export { openOrResumeEscrow, EscrowNotResumableError, type EscrowTerms } from "./open-escrow";
