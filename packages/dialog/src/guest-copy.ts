@@ -144,9 +144,12 @@ export function recapBody(args: {
   earningsCents: number;
   taxEstimated?: boolean;
   dutyCents?: number;
+  serviceFeeCents?: number;
 }): string {
   const dutyCents = Math.max(0, args.dutyCents ?? 0);
-  const total = recapTotalCents(args.itemCents, args.taxCents, args.earningsCents, dutyCents);
+  const feeCents = args.serviceFeeCents ?? 0;
+  const total = recapTotalCents(args.itemCents, args.taxCents, args.earningsCents, dutyCents) + feeCents;
+  const feeLine = feeCents > 0 ? `Service fee ${formatUsd(feeCents)}\n` : "";
   const taxLabel = args.taxEstimated ? "Tax (est.)" : "Tax";
   const dutyLine = dutyCents > 0 ? `Import duty (est.) ${formatUsd(dutyCents)}\n` : "";
   return (
@@ -155,6 +158,7 @@ export function recapBody(args: {
     `${taxLabel} ${formatUsd(args.taxCents)}\n` +
     `Traveler ${formatUsd(args.earningsCents)}\n` +
     dutyLine +
+    feeLine +
     `Total ${formatUsd(total)}`
   );
 }

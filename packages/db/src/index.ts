@@ -35,6 +35,17 @@ export {
   setTravelerCard,
 } from "./models/traveler.card";
 export type { StoredCard } from "./models/traveler.card";
+export {
+  listChatOrders,
+  notifyChatOrders,
+  isChatOrder,
+  markPurchased,
+  markArrived,
+  confirmHandover,
+  openDispute,
+  DISPUTE_NOTES,
+} from "./deliveries";
+export type { ChatOrder, OrderStage, Party, CodeOutcome } from "./deliveries";
 export { rememberWebhookEvent } from "./webhook-events";
 export { kvConfigured, kvLoad, kvPut, kvPutMany, kvDelete } from "./agent-kv";
 export {

@@ -1,4 +1,4 @@
-import { formatUsd, endOfLocalDay, generateHandoverCode, storedHandoverCode } from "@manebra/shared";
+import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, storedHandoverCode } from "@manebra/shared";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { normalizeCity } from "@manebra/calendar";
 import { estimateLandedCost } from "@manebra/compliance";
@@ -72,9 +72,8 @@ import {
 import * as linq from "./linq-client.mts";
 import * as relay from "./relay-client.mts";
 import { extractHttpUrl, listingFromProductUrl } from "./product-url.mts";
-import {
-  completeHandoverAndRelease,
-} from "./settlement-bridge.mts";
+import { onPaidOrderText, syncPaidOrders } from "./paid-orders.mts";
+import { onUsdcText, orderLimitCents, startUsdcOrder, syncUsdcOrder, usdcPayEnabled, type Quote } from "./usdc-pay.mts";
 import { demoLocalChain, fundLocalEscrow, settleLocalEscrow } from "@manebra/settlement/server/local-escrow";
 import {
   writeOffer,
@@ -861,6 +860,7 @@ function persistRecapTotal(s: Session): {
   taxCents: number;
   earningsCents: number;
   dutyCents: number;
+  serviceFeeCents: number;
   totalCents: number;
   qty: number;
   sku: string;
@@ -886,7 +886,9 @@ function persistRecapTotal(s: Session): {
     quantity: qty,
   });
   const dutyCents = landed.estimatedDutyCents;
-  const totalCents = landed.totalCents;
+  // The escrow also takes the platform's commission, so the quote has to include it.
+  const serviceFeeCents = usdcPayEnabled() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
+  const totalCents = landed.totalCents + serviceFeeCents;
   s.totalCents = totalCents;
   if (!s.cart) s.cart = { listingId: item.listingId, qty };
   markSessionDirty();
@@ -897,6 +899,7 @@ function persistRecapTotal(s: Session): {
     taxCents: tax,
     earningsCents,
     dutyCents,
+    serviceFeeCents,
     totalCents,
     qty,
     sku: s.cart.listingId,
@@ -961,6 +964,13 @@ async function presentQuoteAndWait(s: Session): Promise<void> {
   rememberItem(stayOf(s), s.selected?.productTitle ?? s.searchQuery ?? "");
   if (s.totalCents) rememberQuote(stayOf(s), s.totalCents);
   await say(s, quote);
+  if (usdcPayEnabled() && s.totalCents! > orderLimitCents()) {
+    resetSession(s);
+    s.step = "await_product";
+    persistSessionsNow();
+    await say(s, `Orders are limited to ${formatUsd(orderLimitCents())} in total for now. What else can I shop for you?`);
+    return;
+  }
   await beginMatching(s);
 }
 
@@ -1751,6 +1761,11 @@ async function tryRematchWaiting(s: Session): Promise<void> {
  * payment the escrow funds and finalizeFundedWithTraveler issues the handover.
  */
 async function onTravelerAgreed(s: Session, travelerName: string): Promise<void> {
+  if (usdcPayEnabled()) {
+    rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
+    await startUsdcOrder(s, travelerName, usdcQuote(s), usdcIo);
+    return;
+  }
   rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
   const total = persistRecapTotal(s).totalCents;
   s.recapHash = shownRecapHash(s);
@@ -1767,6 +1782,41 @@ async function onTravelerAgreed(s: Session, travelerName: string): Promise<void>
     await say(s, PAYMENT_WAIT);
   }
 }
+
+function usdcQuote(s: Session): Quote {
+  const a = persistRecapTotal(s);
+  const item = s.selected!;
+  return {
+    itemName: item.productTitle,
+    itemUrl: item.productUrl ?? undefined,
+    itemImageUrl: item.imageUrl ?? undefined,
+    storeName: item.storeName,
+    category: s.category ?? categoryOf(item.productTitle) ?? "electronics",
+    itemCostCents: a.itemCents + a.taxCents + a.dutyCents,
+    travelerFeeCents: a.earningsCents,
+    totalCents: a.totalCents,
+  };
+}
+
+const usdcIo = {
+  say,
+  nextTraveler: async (s: Session) => {
+    if (s.selected) return advanceAfterTravelerMiss(s, "expired");
+    // Restored after a restart: what they were shopping for is gone.
+    await closeOffer(s.bidId, "expired");
+    resetSession(s);
+    s.step = "await_product";
+    persistSessionsNow();
+    await say(s, shopperIntakeLine(s));
+  },
+  startOver: async (s: Session) => {
+    await abandonOpenRequest(s);
+    resetSession(s);
+    s.step = "await_product";
+    persistSessionsNow();
+    await say(s, `Cancelled. You weren’t charged. ${shopperIntakeLine(s)}`);
+  },
+};
 
 /** Shopper has funded and a traveler is already locked in — issue the handover. */
 async function finalizeFundedWithTraveler(s: Session): Promise<void> {
@@ -1860,6 +1910,7 @@ async function sendFreshWalletLink(
 }
 
 async function continuePayHandoff(s: Session, text: string): Promise<void> {
+  if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!agentcardConfigured() && !demoLocalChain()) {
     await reply(s, PAYMENT_UNCONFIGURED);
     return;
@@ -1950,6 +2001,7 @@ async function startFundingAfterAccept(s: Session, recapTotalCents: number): Pro
 }
 
 async function confirmRecapPay(s: Session): Promise<void> {
+  if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!s.selected) return;
   const hash = shownRecapHash(s);
   if (!s.recapHash || hash !== s.recapHash) {
@@ -2069,9 +2121,29 @@ export async function completeAgentCardPayment(identity?: string): Promise<void>
   }
 }
 
+/** Ticks overlap, and each notice must be sent once. */
+let paidSync: Promise<void> | null = null;
+let nextPaidSyncAt = 0;
+export function syncPaidOnce(): Promise<void> {
+  if (paidSync) return paidSync;
+  if (Date.now() < nextPaidSyncAt) return Promise.resolve();
+  nextPaidSyncAt = Date.now() + 5_000;
+  paidSync = syncPaidOrders(say).finally(() => (paidSync = null));
+  return paidSync;
+}
+
 /** When Traveler accepts/declines, ping waiting Shopper (same process as Relay long-poll). */
 export async function syncWaitingShoppers(): Promise<void> {
+  if (usdcPayEnabled() && process.env.DATABASE_URL) {
+    void syncPaidOnce().catch((e: any) => console.warn(`[shopper-agent] paid orders: ${e?.message ?? e}`));
+  }
   for (const s of allSessions()) {
+    if (s.usdcOrder) {
+      await syncUsdcOrder(s, () => usdcQuote(s), usdcIo).catch((e: any) => {
+        console.warn(`[shopper-agent] usdc sync: ${e?.message ?? e}`);
+      });
+      continue;
+    }
     if (s.step === "await_pay_confirm") {
       if (await maybeCompleteAgentCardFund(s)) continue;
       if (await releaseIfPayTimedOut(s)) continue;
@@ -2334,6 +2406,12 @@ async function handleInboundInner(
 ): Promise<void> {
   const hasImages = imageUrls.length > 0;
 
+  if (s.usdcOrder) {
+    await onUsdcText(s, text, () => usdcQuote(s), usdcIo);
+    return;
+  }
+  if (usdcPayEnabled() && !hasImages && (await onPaidOrderText(s, text, say))) return;
+
   // AgentCard virtual cards — separate brain (MCP tool loop). Never hijack the
   // pay-sheet step, where "card" talk belongs to the funding flow.
   if (
@@ -2427,6 +2505,8 @@ async function handleInboundInner(
   if (turn.act === "CONTINUE") {
     if (s.step === "await_traveler_decision") {
       await syncWaitingShoppers();
+      // This text was sent before the price was shown, so it cannot mean "pay".
+      if (s.usdcOrder) return;
     }
     if (s.step === "await_extend") {
       const named =
@@ -2512,6 +2592,9 @@ async function handleInboundInner(
     await reaskOpen(s);
     return;
   }
+
+  // A traveler agreed while this text was being read; the price is on its way.
+  if (s.usdcOrder) return;
 
   // NEW only — search / cognition-as-new-item lives below this line.
   await abandonOpenRequest(s);
@@ -2825,6 +2908,7 @@ async function handleInboundInner(
     }
     case "await_traveler_decision": {
       await syncWaitingShoppers();
+      if (s.usdcOrder) return;
       const afterWait = s.step as string;
       if (afterWait === "await_pay_confirm") {
         await continuePayHandoff(s, text);
@@ -2887,28 +2971,18 @@ async function handleInboundInner(
       try {
         if (s.chatId) presenceTyping(s);
         await reply(s, `Releasing escrow…`, { thinkMs: 500 });
-        const out = demoLocalChain()
-          ? await withTimeout(
-              (async () => {
-                const settled = await settleLocalEscrow({
-                  escrowId: s.escrowId as `0x${string}`,
-                  action: "release",
-                });
-                if (s.bidId) await updateOffer(s.bidId, { status: "released" });
-                return { released: Boolean(settled.txHash), settleTxHash: settled.txHash };
-              })(),
-              ESCROW_TIMEOUT_MS,
-              "escrow release",
-            )
-          : await withTimeout(
-              completeHandoverAndRelease({
-                bidId: s.bidId!,
-                travelerId: s.chosenTravelerId!,
-                code: s.handoverCode!,
-              }),
-              ESCROW_TIMEOUT_MS,
-              "escrow release",
-            );
+        const out = await withTimeout(
+          (async () => {
+            const settled = await settleLocalEscrow({
+              escrowId: s.escrowId as `0x${string}`,
+              action: "release",
+            });
+            if (s.bidId) await updateOffer(s.bidId, { status: "released" });
+            return { released: Boolean(settled.txHash), settleTxHash: settled.txHash };
+          })(),
+          ESCROW_TIMEOUT_MS,
+          "escrow release",
+        );
         s.step = "done";
         markSessionDirty();
         await reply(

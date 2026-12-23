@@ -14,12 +14,11 @@ import { TRPCError } from "@trpc/server";
 import {
   generateHandoverCode,
   hashHandoverCode,
-  verifyHandoverCode,
   HANDOVER_CODE_TTL_MS,
-  HANDOVER_MAX_ATTEMPTS,
   assertTransition,
   type BidStatus,
 } from "@manebra/shared";
+import { confirmHandover } from "@manebra/db";
 import { scheduleEscrowRelease } from "@manebra/settlement/server";
 import { router, verifiedProcedure } from "../trpc.js";
 
@@ -87,39 +86,17 @@ export const handoverRouter = router({
       if (!bid || bid.travelerId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
       assertTransition(bid.status as BidStatus, "delivered", "system");
 
-      const record = await ctx.prisma.handoverCode.findFirst({
-        where: { bidId: bid.id, active: true },
-      });
-      if (!record || record.expiresAt < new Date()) {
+      const outcome = await confirmHandover([bid.id], input.code, secret());
+      if (outcome.result === "no_code") {
         throw new TRPCError({ code: "CONFLICT", message: "No active handover code. Ask the shopper to regenerate." });
       }
-      if (record.attempts >= HANDOVER_MAX_ATTEMPTS) {
+      if (outcome.result === "locked") {
         throw new TRPCError({
           code: "TOO_MANY_REQUESTS",
           message: "Too many attempts. Contact support to complete this handover.",
         });
       }
-
-      const valid = verifyHandoverCode(input.code, bid.id, record.codeHash, secret());
-      if (!valid) {
-        await ctx.prisma.handoverCode.update({
-          where: { id: record.id },
-          data: { attempts: { increment: 1 } },
-        });
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Incorrect code." });
-      }
-
-      // Finalize state; [MERGE] the payout call is now the escrow scheduler.
-      await ctx.prisma.$transaction([
-        ctx.prisma.handoverCode.update({
-          where: { id: record.id },
-          data: { active: false, confirmedAt: new Date() },
-        }),
-        ctx.prisma.bid.update({
-          where: { id: bid.id },
-          data: { status: "delivered", deliveredAt: new Date() },
-        }),
-      ]);
+      if (outcome.result === "wrong") throw new TRPCError({ code: "BAD_REQUEST", message: "Incorrect code." });
 
       // [MERGE — touchpoint B] was: await releaseTravelerPayout(bid) + ledger write.
       // Escrow releases after the 48h dispute window (Inngest sleepUntil), and

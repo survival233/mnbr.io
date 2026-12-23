@@ -8,6 +8,7 @@ export { transitionEscrow, EscrowStateError, EscrowUnconfirmedError, type Escrow
 export {
   scheduleEscrowRelease,
   onReleaseScheduled,
+  findOverdueReleases,
   refundEscrowForBid,
   isRefundedOnChain,
   DisputeAlreadyResolvedError,

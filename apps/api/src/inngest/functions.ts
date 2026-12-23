@@ -1,11 +1,9 @@
-/**
- * Inngest functions — [MERGE] the three settlement/agent registrations.
- * Add these to your serve(...) alongside existing functions.
- */
+/** Inngest functions. apps/jobs serves them. */
 import { prisma } from "@manebra/db";
 import { inngest } from "./client.js";
-import { reconcileEscrows, onReleaseScheduled } from "@manebra/settlement/server";
+import { findOverdueReleases, reconcileEscrows, onReleaseScheduled, scheduleEscrowRelease } from "@manebra/settlement/server";
 import { proposeMatchesForItem } from "@manebra/agents/matching";
+import { sendDisputeAlerts } from "../alerts/dispute-alerts.js";
 import { sendReclaimAlerts } from "../alerts/reclaim-alerts.js";
 
 /**
@@ -27,6 +25,21 @@ export const escrowRelease = inngest.createFunction(
   },
 );
 
+/**
+ * Catch up on payouts whose scheduled run was lost. Each gets a run of its own, so one that
+ * fails does not hold up the rest; repeats are harmless because release pays once.
+ */
+export const overdueReleases = inngest.createFunction(
+  { id: "overdue-releases", triggers: [{ cron: "45 * * * *" }] },
+  async ({ step }) => {
+    const bidIds = await step.run("find", () => findOverdueReleases());
+    await step.run("schedule", async () => {
+      for (const bidId of bidIds) await scheduleEscrowRelease(bidId, Date.now());
+    });
+    return { bidIds };
+  },
+);
+
 /** 2. Reconciliation: heal escrow-mirror drift from chain truth; page anomalies. */
 export const settlementReconcile = inngest.createFunction(
   { id: "settlement-reconcile", triggers: [{ cron: "*/5 * * * *" }] },
@@ -45,6 +58,12 @@ export const settlementReconcile = inngest.createFunction(
 export const reclaimAlerts = inngest.createFunction(
   { id: "reclaim-alerts", concurrency: 1, triggers: [{ cron: "15 * * * *" }] },
   async ({ step }) => step.run("alert", () => sendReclaimAlerts()),
+);
+
+/** Email admins about newly reported problems. */
+export const disputeAlerts = inngest.createFunction(
+  { id: "dispute-alerts", concurrency: 1, triggers: [{ cron: "*/10 * * * *" }] },
+  async ({ step }) => step.run("alert", () => sendDisputeAlerts()),
 );
 
 /** 3. Matching agent sweep over open, approved items (advisory proposals). */
@@ -97,8 +116,10 @@ export const onNegotiationAgreed = inngest.createFunction(
 
 export const functions = [
   escrowRelease,
+  overdueReleases,
   settlementReconcile,
   reclaimAlerts,
+  disputeAlerts,
   matchingSweep,
   onMatchProposed,
   onTripsSynced,

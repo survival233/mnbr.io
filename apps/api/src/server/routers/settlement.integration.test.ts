@@ -349,6 +349,24 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     });
   });
 
+  it("finds a delivered bid that was never paid, unless a dispute holds it", async () => {
+    const HOUR = 3600_000;
+    await prepare("release");
+    const deliveredAt = new Date();
+    await db.prisma.bid.update({ where: { id: bidId }, data: { deliveredAt } });
+    const overdue = async (hours: number) =>
+      (await server.findOverdueReleases(deliveredAt.getTime() + hours * HOUR)).includes(bidId);
+    expect(await overdue(47)).toBe(false);
+    expect(await overdue(48.5)).toBe(false); // the scheduled run goes first
+    expect(await overdue(50)).toBe(true);
+    const { id } = await db.prisma.dispute.create({ data: { bidId, openedBy: env.shopperId, reason: "no_show" } });
+    expect(await overdue(50)).toBe(false);
+    await db.prisma.dispute.update({ where: { id }, data: { status: "resolved_release" } });
+    expect(await overdue(50)).toBe(true);
+    await run.release();
+    expect(await overdue(50)).toBe(false);
+  });
+
   describe("resolving a dispute for the traveler", () => {
     const HOUR = 3600_000;
     const dispute = async () =>
