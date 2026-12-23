@@ -20,6 +20,8 @@ import {
   updateOffer,
   getTravelerCard,
   setConnectedCard,
+  isChatOrder,
+  listChatOrders,
 } from "@manebra/db";
 import { agentcardConfigured, buyWithUserCard, getConnection } from "@repo/agentcard";
 import { settleLocalEscrow } from "@manebra/settlement/server/local-escrow";
@@ -43,6 +45,7 @@ import {
   TRAVELER_WALLET_ADD,
   type DialogSession,
 } from "@manebra/dialog";
+import { nextStep, onDeliveryText, rememberTravelerChat, syncDeliveries } from "./deliveries.mts";
 import { offerBelongsToTraveler } from "./offer-fit.mts";
 import { commerceBuyActive, commerceBuyReply } from "./commerce-buy.mts";
 
@@ -293,6 +296,7 @@ export async function syncTravelerMarketplace(): Promise<void> {
 
     const carry = await getActiveOfferForTraveler(s.phone);
     if (carry?.status !== "funded") continue;
+    if (isChatOrder(carry)) continue; // syncDeliveries; test money must never reach startTravelerBuy
 
     const onFile = await getTravelerCard(sessionKey(s.phone));
     if (!carry.notifiedTravelerFunded) {
@@ -312,6 +316,18 @@ export async function syncTravelerMarketplace(): Promise<void> {
       await startTravelerBuy(s, carry);
     }
   }
+  await syncOnce();
+}
+
+/** Ticks overlap, and each notice must be sent once. */
+let syncing: Promise<void> | null = null;
+let nextSyncAt = 0;
+function syncOnce(): Promise<void> {
+  if (syncing) return syncing;
+  if (Date.now() < nextSyncAt) return Promise.resolve();
+  nextSyncAt = Date.now() + 5_000;
+  syncing = syncDeliveries(say).finally(() => (syncing = null));
+  return syncing;
 }
 
 /** Card webhook may only carry AgentCard user_id. Stamp waiting Relay sessions so the traveler's own card is on file. */
@@ -332,6 +348,8 @@ export async function attachWebhookCardToWaitingTravelers(webhookIdentity?: stri
     await resumeAfterTravelerCard(s, { reply, say });
   }
 }
+
+const WAIT_FOR_PAYMENT = "The shopper hasn’t paid yet, so don’t buy it yet. I’ll text you when they have.";
 
 async function tryHandleMarketplaceOffer(
   s: Session,
@@ -389,20 +407,10 @@ async function tryHandleMarketplaceOffer(
       rememberItem(stayOf(s), accepted.item);
       rememberOffer(stayOf(s), accepted.id);
       rememberWait(stayOf(s));
-      await io.say(s, `Accepted.`);
-      if (agentcardConfigured()) {
-        const onFile = await getTravelerCard(sessionKey(s.phone));
-        if (!onFile) {
-          await sendTravelerWallet(s, io);
-        } else {
-          await startTravelerBuy(s, accepted);
-        }
-      }
-      await updateOffer(accepted.id, {
-        status: "funded",
-        handoverCode: accepted.handoverCode,
-        notifiedTravelerFunded: true,
-      });
+      await rememberTravelerChat(s).catch((e: any) => console.warn(`[traveler-agent] remember chat: ${e?.message ?? e}`));
+      // The shopper agent sees "accepted", takes the payment and marks it funded;
+      // syncTravelerMarketplace then starts the buy.
+      await io.say(s, `Accepted. ${WAIT_FOR_PAYMENT}`);
       return true;
     }
     if (no) {
@@ -416,17 +424,21 @@ async function tryHandleMarketplaceOffer(
   }
 
   if (carry.status === "accepted") {
-    if (agentcardConfigured()) {
-      const onFile = await getTravelerCard(sessionKey(s.phone));
-      if (onFile) await startTravelerBuy(s, carry);
-      else await io.reply(s, TRAVELER_WALLET_ADD);
-    } else {
-      await io.reply(s, `Accepted.`);
-    }
+    await io.reply(s, WAIT_FOR_PAYMENT);
     return true;
   }
 
   if (carry.status === "funded") {
+    if (isChatOrder(carry)) {
+      const waiting = (await listChatOrders({ travelerId: s.phone })).filter((o) => ["funded", "purchased", "arrived"].includes(o.stage));
+      if (!waiting.length) return false; // nothing for them to do; let them plan trips
+      await io.say(s, ...waiting.map(nextStep));
+      return true;
+    }
+    if (!carry.handoverCode) {
+      await io.reply(s, `The shopper has paid for ${carry.item}. There’s no handover code for it yet.`);
+      return true;
+    }
     const attempts = s.handoverAttempts?.[carry.id] ?? 0;
     if (attempts >= HANDOVER_MAX_ATTEMPTS) {
       await io.reply(
@@ -517,6 +529,8 @@ export async function handleInbound(args: {
     await say(s, TRAVELER_HI);
     return;
   }
+
+  if (await onDeliveryText(s, text, say)) return;
 
   if (await maybeHandleCalendar(s, text, { reply, say })) return;
 

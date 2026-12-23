@@ -3,6 +3,8 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 
 export const HANDOVER_CODE_TTL_MS = 24 * 60 * 60 * 1000;
 export const HANDOVER_MAX_ATTEMPTS = 5;
+/** A problem can be reported until this long after delivery; the traveler is paid after it. */
+export const DISPUTE_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 export function generateHandoverCode(): string {
   return randomInt(0, 1_000_000).toString().padStart(6, "0");

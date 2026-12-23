@@ -23,10 +23,12 @@
     "smoke:shop": "tsx scripts/shopping-smoke.mts",
     "smoke:agentcard": "tsx scripts/agentcard-smoke.mts",
     "smoke:commerce": "tsx scripts/commerce-smoke.mts",
+    "jobs": "tsx apps/jobs/src/main.mts",
+    "disputes": "tsx scripts/disputes.mts",
     "alerts:reclaim": "tsx scripts/reclaim-alerts.mts",
     "db:generate": "npm run generate --workspace @manebra/db",
     "db:migrate": "npm run migrate:dev --workspace @manebra/db",
-    "test": "npm run test --workspace @manebra/shared --workspace @manebra/llm --workspace @manebra/settlement --workspace @manebra/agents --workspace @manebra/calendar --workspace @manebra/catalog --workspace @manebra/flights --workspace @manebra/dialog --workspace @manebra/geo --workspace @manebra/webhooks --workspace @manebra/db --workspace @manebra/api --workspace @manebra/shopper-agent --workspace @manebra/traveler-agent --workspace @manebra/compliance --workspace @manebra/ontology --workspace @repo/agentcard",
+    "test": "npm run test --workspace @manebra/shared --workspace @manebra/llm --workspace @manebra/settlement --workspace @manebra/agents --workspace @manebra/calendar --workspace @manebra/catalog --workspace @manebra/flights --workspace @manebra/dialog --workspace @manebra/geo --workspace @manebra/webhooks --workspace @manebra/db --workspace @manebra/api --workspace @manebra/jobs --workspace @manebra/shopper-agent --workspace @manebra/traveler-agent --workspace @manebra/compliance --workspace @manebra/ontology --workspace @repo/agentcard",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "contracts:test": "cd packages/settlement/contracts && forge test",
     "deploy:audit": "bash deploy-audit.sh"

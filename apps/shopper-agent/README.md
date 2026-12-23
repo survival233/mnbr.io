@@ -19,11 +19,25 @@ Sessions persist to `apps/shopper-agent/.sessions.json` (override with `SHOPPER_
 
 ## Settlement (testnet escrow)
 
-Off by default. When `SETTLEMENT_ENABLED=1` and `apps/api/.env` has chain config:
+Off by default. With `SETTLEMENT_ENABLED=1` (test money only; it refuses mainnet):
 
-1. After traveler pick → “YOU PAY ~$X (test USDC). Reply YES”
-2. Agent opens escrow + funds with provisioned test USDC
-3. Handover code → shopper replies **DONE** → confirm + release
+1. A traveler agrees → a bid is created and its escrow opened
+2. The shopper gets the total, their own USDC address and balance, and adds test USDC if short
+3. **YES** locks the USDC in escrow → only then is the traveler told to buy
+
+The quote then includes the platform's service fee, because the escrow charges it. Orders are capped by `SPEND_MAX_PER_TX_CENTS` (default $500).
+
+After paying, the database tracks the order (`packages/db/src/deliveries.ts`), so it survives restarts:
+
+| Traveler texts | Shopper gets |
+|---|---|
+| BOUGHT | "bought it and is bringing it" |
+| ARRIVED | the 6-digit handover code (CODE for a new one) |
+| the shopper's code | "delivered", with 48 hours to text PROBLEM |
+
+PROBLEM, from either side, locks the money until someone runs `npm run disputes`. The traveler is paid by the [jobs service](../jobs/README.md), so it has to be running. Because the money is test money, the traveler agent never buys anything for these orders.
+
+Both agents need the same `DATABASE_URL` and `HANDOVER_CODE_SECRET`. The chain settings come from `apps/api/.env` locally, or from the host.
 
 ```bash
 # in apps/shopper-agent/.env:
@@ -31,7 +45,7 @@ Off by default. When `SETTLEMENT_ENABLED=1` and `apps/api/.env` has chain config
 npm run shopper-agent
 ```
 
-Without `SETTLEMENT_ENABLED`, the agent stops at fee preview (conversation-only).
+Without `SETTLEMENT_ENABLED`, payment goes through AgentCard.
 
 ## Production
 

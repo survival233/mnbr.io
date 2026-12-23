@@ -99,6 +99,8 @@ const {
   resolveImagesForVision,
   verifyRelayWebhookSignature,
 } = await import("./relay-client.mts");
+const { initUsdcPay, restoreUsdcOrders, usdcPayEnabled } = await import("./usdc-pay.mts");
+if (usdcPayEnabled()) await initUsdcPay();
 const { handleInbound, syncWaitingShoppers, completeAgentCardPayment, attachWebhookCardToWaitingShoppers } = await import("./shopper-flow.mts");
 const { handleAgentCardWebhook, isAgentCardRequest } = await import("@manebra/webhooks/agentcard");
 const { handleAgentcardOAuth, isAgentcardOAuthRequest, oauthConfigured, agentcardConfigured, mintPlatformToken } = await import("@repo/agentcard");
@@ -108,6 +110,7 @@ const { initSessionStore, sessionKey, sessionStats, persistSessionsNow } = await
 const { makeCognitiveLlm, makeVisionLlm, logLlmClient } = await import("@manebra/llm");
 
 initSessionStore();
+if (usdcPayEnabled()) await restoreUsdcOrders();
 
 const seen = new Set<string>();
 let lastInboundAt: number | null = null;
@@ -303,6 +306,7 @@ dispatch = async (req, res) => {
       inboundCount,
       relay: relayConfigured() ? "configured" : "off",
       relayDiag: relayDiag(),
+      payments: usdcPayEnabled() ? "usdc-testnet" : "card",
       agentcard: agentcardConfigured() ? "configured" : "off",
       agentcardOauth: agentcardConfigured() || oauthConfigured() ? "configured" : "off",
       vision: process.env.OPENAI_API_KEY ? "openai" : "off",

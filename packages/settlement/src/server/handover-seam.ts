@@ -20,7 +20,7 @@
  * never balances — same posture as the Stripe path).
  */
 import { prisma, type Prisma } from "@manebra/db";
-import { assertTransition, type BidStatus } from "@manebra/shared";
+import { assertTransition, DISPUTE_WINDOW_MS, type BidStatus } from "@manebra/shared";
 import { bidIdToEscrowId } from "../core/escrow-id";
 import { signRelease, signRefund, attestorClient, settlementPublicClient } from "./attestor";
 import { OnChainEscrowState } from "../core/escrow-state";
@@ -30,7 +30,7 @@ import { settlementRows } from "./settlement-ledger";
 /** Wire to the real Inngest client in apps/api (same pattern as existing jobs). */
 import { inngest } from "./events";
 
-export const DISPUTE_WINDOW_MS = 48 * 60 * 60 * 1000;
+export { DISPUTE_WINDOW_MS };
 
 /**
  * Called from the handover router immediately after the `arrived → delivered`
@@ -46,6 +46,28 @@ export async function scheduleEscrowRelease(
     name: "settlement/escrow.release.scheduled",
     data: { bidId, notBefore },
   });
+}
+
+/** Long enough after the window that the scheduled run has had its chance. */
+const OVERDUE_MARGIN_MS = 60 * 60 * 1000;
+
+/**
+ * Bids that should have been paid by now. The scheduled run is lost if its event was never
+ * delivered (the bid commits as `delivered` first), so something has to look. Bids with an
+ * unresolved dispute are left to their own run, which keeps checking.
+ */
+export async function findOverdueReleases(now = Date.now()): Promise<string[]> {
+  const bids = await prisma.bid.findMany({
+    where: {
+      status: "delivered",
+      escrowState: "funded",
+      deliveredAt: { lt: new Date(now - DISPUTE_WINDOW_MS - OVERDUE_MARGIN_MS) },
+      disputes: { none: UNRESOLVED_DISPUTE },
+    },
+    select: { id: true },
+    orderBy: { deliveredAt: "asc" },
+  });
+  return bids.map((bid) => bid.id);
 }
 
 /**

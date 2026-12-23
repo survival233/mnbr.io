@@ -12,6 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         workspace:
+          - "@manebra/api"
+          - "@manebra/jobs"
           - "@manebra/dialog"
           - "@manebra/shopper-agent"
           - "@manebra/traveler-agent"

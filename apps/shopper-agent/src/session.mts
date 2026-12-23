@@ -103,6 +103,10 @@ export type Session = {
   walletRetryAt?: number;
   /** When the pay link was sent after a traveler agreed — for the pay-timeout release. */
   payAskedAt?: number;
+  /** Being paid in USDC (usdc-pay.mts). Set once a traveler agrees. */
+  usdcOrder?: import("./usdc-pay.mts").UsdcOrder;
+  /** Bid the shopper was asked to describe a problem with (paid-orders.mts). */
+  problemAsk?: string;
   /** Multimodal cognition: persona, episodic memory, pending product confirm. */
   cognition?: CognitionState;
   updatedAt: number;
@@ -222,6 +226,7 @@ export function resetSession(s: Session) {
   s.walletHandoffFailed = undefined;
   s.walletRetryAt = undefined;
   s.payAskedAt = undefined;
+  s.usdcOrder = undefined;
   s.stay = { openedAt: Date.now() };
   // Keep long-horizon persona/memory; clear only in-flight confirm.
   if (s.cognition) {

@@ -15,7 +15,8 @@ vi.mock("@manebra/settlement/server/local-escrow", () => ({ settleLocalEscrow: r
 
 import { handleInbound } from "./traveler-flow.mts";
 import { getOrCreateSession, persistSessionsNow } from "./session.mts";
-import { writeOffer, getOffer } from "@manebra/db";
+import { writeOffer, getOffer, updateOffer } from "@manebra/db";
+import { sendText } from "./relay-client.mts";
 
 const dir = mkdtempSync(join(tmpdir(), "traveler-handover-"));
 beforeAll(() => {
@@ -59,7 +60,34 @@ async function seedFundedOffer(id: string, phone: string, code: string) {
   return s;
 }
 
+describe("accepting an offer", () => {
+  it("does not mark it funded, or tell the traveler to buy, before the shopper pays", async () => {
+    const s = await seedFundedOffer("off_accept", "+trav_accept", "");
+    await updateOffer("off_accept", { status: "offered" });
+    const send = async (text: string) => {
+      vi.mocked(sendText).mockClear();
+      await handleInbound({ phone: s.phone, chatId: s.chatId, text, channel: "relay" });
+      return JSON.stringify(vi.mocked(sendText).mock.calls);
+    };
+    expect(await send("yes")).toMatch(/don’t buy it yet/i);
+    // "accepted" is what makes the shopper agent ask for payment.
+    expect((await getOffer("off_accept"))?.status).toBe("accepted");
+    expect((await getOffer("off_accept"))?.notifiedShopper).toBe(false);
+    expect(await send("ok")).toMatch(/don’t buy it yet/i);
+    expect((await getOffer("off_accept"))?.status).toBe("accepted");
+  }, 20_000);
+});
+
 describe("handover-code release", () => {
+  it("does not count a code as wrong when the order has none yet", async () => {
+    const s = await seedFundedOffer("off_nocode", "+trav_nocode", "");
+    for (let i = 0; i < 6; i++) {
+      await handleInbound({ phone: s.phone, chatId: s.chatId, text: "123456", channel: "relay" });
+    }
+    expect(s.handoverAttempts?.off_nocode).toBeUndefined();
+    expect(releaseSpy).not.toHaveBeenCalled();
+  }, 20_000);
+
   it("does NOT release on a bare 'done' — the real 6-digit code is required", async () => {
     const s = await seedFundedOffer("off_done", "+trav_done", "654321");
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "done", channel: "relay" });
