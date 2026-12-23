@@ -14,6 +14,7 @@ export {
   DISPUTE_WINDOW_MS,
   type ReleaseOutcome,
 } from "./handover-seam";
+export { findReclaimRisks, classifyReclaimRisk, type ReclaimRisk, type ReclaimReason, type ReclaimStage } from "./reclaim-risks";
 export { reconcileEscrows, type ReconcileReport, type ReconcileOptions } from "./reconcile";
 export type { AgentWallet, WalletProvider, AgentRole } from "./wallets/types";
 export { localWalletProvider } from "./wallets/local";

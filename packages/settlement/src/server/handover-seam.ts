@@ -59,13 +59,17 @@ export type ReleaseOutcome = "released" | "held" | "not_releasable";
 const SETTLE_TX = { maxWait: 10_000, timeout: 90_000 };
 
 /**
- * A dispute can be opened before delivery without moving Bid.status, so the rows
- * must be checked too. Only an outcome that lets the payout stand stops blocking it;
- * anything else, including statuses added later, holds the money.
+ * Only an outcome that lets the payout stand stops blocking it; anything else,
+ * including statuses added later, holds the money.
  */
+export const UNRESOLVED_DISPUTE = {
+  status: { notIn: ["resolved_release", "closed"] },
+} satisfies Prisma.DisputeWhereInput;
+
+/** A dispute can be opened before delivery without moving Bid.status, so check the rows too. */
 async function hasBlockingDispute(db: Prisma.TransactionClient, bidId: string): Promise<boolean> {
   const dispute = await db.dispute.findFirst({
-    where: { bidId, status: { notIn: ["resolved_release", "closed"] } },
+    where: { bidId, ...UNRESOLVED_DISPUTE },
     select: { id: true },
   });
   return dispute !== null;
