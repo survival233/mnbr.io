@@ -102,6 +102,21 @@ describe("reconcileEscrows — drift routing", () => {
     });
   });
 
+  it.each([
+    ["released", 2, "mirror_ahead_of_chain"],
+    ["refunded", 2, "mirror_ahead_of_chain"],
+    ["released", 4, "terminal_conflict"],
+  ])("escalates a bid recorded as %s when the chain state is %i", async (escrowState, chain, reason) => {
+    h.prisma.bid.findMany.mockResolvedValue([{ id: "b1", escrowId: "0xE1", escrowState }]);
+    setChain({ "0xE1": chain });
+
+    const r = await reconcileEscrows();
+
+    expect(r.healed).toBe(0);
+    expect(r.anomalies).toMatchObject([{ bidId: "b1", mirror: escrowState, reason }]);
+    expect(h.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it("records a read error and moves on when the chain read fails", async () => {
     h.prisma.bid.findMany.mockResolvedValue([{ id: "b1", escrowId: "0xE1", escrowState: "funded" }]);
     setChain({ "0xE1": "fail" });
@@ -121,8 +136,10 @@ describe("reconcileEscrows — terminal heal backfills the payout ledger (idempo
     h.publicClient.getLogs.mockResolvedValue([{ transactionHash: "0xTX" }]);
     h.tx.payoutLedger.findFirst.mockResolvedValue(null); // not yet recorded
     h.tx.bid.findUniqueOrThrow.mockResolvedValue({
+      id: "b1",
       itemCostCentsSnapshot: 10_000,
       travelerFeeCents: 2_000,
+      commissionCents: 1_800,
       totalCents: 13_800,
       currency: "USD",
     });
@@ -147,6 +164,10 @@ describe("reconcileEscrows — terminal heal backfills the payout ledger (idempo
         }),
       }),
     );
+    expect(h.tx.payoutLedger.create.mock.calls.map(([c]) => [c.data.amountCents, c.data.metadata?.leg])).toEqual([
+      [12_000, undefined],
+      [1_800, "commission"],
+    ]);
   });
 
   it("does not double-write the ledger row when it already exists", async () => {
@@ -167,7 +188,7 @@ describe("reconcileEscrows — terminal heal backfills the payout ledger (idempo
 });
 
 describe("reconcileEscrows — query scope and batching", () => {
-  it("only scans non-terminal, settled-down bids older than the grace window", async () => {
+  it("scans open bids and recently settled ones, older than the grace window", async () => {
     h.prisma.bid.findMany.mockResolvedValue([]);
     const before = Date.now();
 
@@ -175,7 +196,10 @@ describe("reconcileEscrows — query scope and batching", () => {
 
     const where = h.prisma.bid.findMany.mock.calls[0]![0].where;
     expect(where.escrowId).toEqual({ not: null });
-    expect(where.escrowState).toEqual({ in: ["none", "opened", "funded"] });
+    const [open, settled] = where.OR;
+    expect(open).toEqual({ escrowState: { in: ["none", "opened", "funded"] } });
+    expect(settled.escrowState).toEqual({ in: ["released", "refunded"] });
+    expect(before - settled.updatedAt.gte.getTime()).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000);
     expect(where.updatedAt.lt).toBeInstanceOf(Date);
     const cutoff = where.updatedAt.lt.getTime();
     expect(cutoff).toBeLessThanOrEqual(before - 1_000 + 5); // ~now - graceMs

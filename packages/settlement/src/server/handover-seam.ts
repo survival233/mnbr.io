@@ -23,8 +23,9 @@ import { prisma } from "@manebra/db";
 import { assertTransition, type BidStatus } from "@manebra/shared";
 import { bidIdToEscrowId } from "../core/escrow-id";
 import { signRelease, signRefund, attestorClient } from "./attestor";
-import { settlementConfig } from "./config";
-import { HandoverEscrowAbi } from "../core/abi";
+import { OnChainEscrowState } from "../core/escrow-state";
+import { escrowContract, transitionEscrow } from "./escrow-tx";
+import { settlementRows } from "./settlement-ledger";
 
 /** Wire to the real Inngest client in apps/api (same pattern as existing jobs). */
 import { inngest } from "./events";
@@ -45,7 +46,8 @@ export async function scheduleEscrowRelease(bidId: string): Promise<void> {
 
 /**
  * Inngest handler, fires after the dispute window. Releases only if the bid is
- * still `delivered` (a dispute would have moved it to `disputed`).
+ * still `delivered` (a dispute would have moved it to `disputed`). Throws unless
+ * the release is confirmed on-chain, so Inngest retries; retries never pay twice.
  */
 export async function onReleaseScheduled(bidId: string): Promise<void> {
   const bid = await prisma.bid.findUniqueOrThrow({ where: { id: bidId } });
@@ -53,80 +55,68 @@ export async function onReleaseScheduled(bidId: string): Promise<void> {
   if (bid.escrowState !== "funded") return; // already settled or never escrow-funded
 
   const escrowId = bidIdToEscrowId(bidId);
-  const { deadline, signature } = await signRelease(escrowId);
-  const txHash = await attestorClient.writeContract({
-    address: settlementConfig.escrowAddress,
-    abi: HandoverEscrowAbi,
-    functionName: "release",
-    args: [escrowId, deadline, signature],
+  const { txHash, resumed } = await transitionEscrow(escrowId, OnChainEscrowState.Released, async () => {
+    const { deadline, signature } = await signRelease(escrowId);
+    return attestorClient.writeContract({
+      ...escrowContract,
+      functionName: "release",
+      args: [escrowId, deadline, signature],
+    });
   });
 
-  await prisma.$transaction([
-    prisma.bid.update({
-      where: { id: bidId },
+  await prisma.$transaction(async (tx) => {
+    // Compare-and-set: a concurrent run or reconciliation may have recorded it.
+    const { count } = await tx.bid.updateMany({
+      where: { id: bidId, escrowState: "funded" },
       data: { escrowState: "released", escrowSettleTxHash: txHash },
-    }),
-    // subtotal → traveler
-    prisma.payoutLedger.create({
-      data: {
-        bidId,
-        type: "escrow_release",
-        amountCents: bid.itemCostCentsSnapshot + bid.travelerFeeCents,
-        currency: bid.currency,
-        onchainTxHash: txHash,
-        status: "succeeded",
-      },
-    }),
-    // commission → treasury (same tx on-chain; separate ledger record, like application_fee)
-    prisma.payoutLedger.create({
-      data: {
-        bidId,
-        type: "escrow_release",
-        amountCents: bid.commissionCents,
-        currency: bid.currency,
-        onchainTxHash: txHash,
-        status: "succeeded",
-        metadata: { leg: "commission" },
-      },
-    }),
-  ]);
+    });
+    if (count !== 1) return;
+    await tx.payoutLedger.createMany({
+      data: settlementRows(bid, "released", txHash, resumed ? { resumedEscrow: true } : {}),
+    });
+  });
 }
 
 /**
  * Dispute resolution → refund (admin console). The bid is `disputed`; the admin
  * resolution maps it to `refunded`. Full total returns to the shopper; Manebra
- * forgoes commission (contract enforces this).
+ * forgoes commission (contract enforces this). Returns only once the refund is
+ * confirmed on-chain and recorded; safe to repeat.
  */
 export async function refundEscrowForBid(bidId: string): Promise<void> {
   const bid = await prisma.bid.findUniqueOrThrow({ where: { id: bidId } });
+  if (bid.status === "refunded" && bid.escrowState === "refunded") return; // already done
   assertTransition(bid.status as BidStatus, "refunded", "admin"); // throws → surface as 409
-  if (bid.escrowState !== "funded") {
+  // "refunded" here means reconciliation healed the mirror but Bid.status is still ours to move.
+  if (bid.escrowState !== "funded" && bid.escrowState !== "refunded") {
     throw new Error(`escrow for bid ${bidId} is ${bid.escrowState}, not funded`);
   }
 
   const escrowId = bidIdToEscrowId(bidId);
-  const { deadline, signature } = await signRefund(escrowId);
-  const txHash = await attestorClient.writeContract({
-    address: settlementConfig.escrowAddress,
-    abi: HandoverEscrowAbi,
-    functionName: "refund",
-    args: [escrowId, deadline, signature],
+  const { txHash, resumed } = await transitionEscrow(escrowId, OnChainEscrowState.Refunded, async () => {
+    const { deadline, signature } = await signRefund(escrowId);
+    return attestorClient.writeContract({
+      ...escrowContract,
+      functionName: "refund",
+      args: [escrowId, deadline, signature],
+    });
   });
 
-  await prisma.$transaction([
-    prisma.bid.update({
-      where: { id: bidId },
-      data: { status: "refunded", refundedAt: new Date(), escrowState: "refunded", escrowSettleTxHash: txHash },
-    }),
-    prisma.payoutLedger.create({
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.bid.updateMany({
+      where: { id: bidId, status: bid.status },
       data: {
-        bidId,
-        type: "escrow_refund",
-        amountCents: bid.totalCents,
-        currency: bid.currency,
-        onchainTxHash: txHash,
-        status: "succeeded",
+        status: "refunded",
+        refundedAt: new Date(),
+        escrowState: "refunded",
+        ...(txHash ? { escrowSettleTxHash: txHash } : {}), // keep the hash reconciliation found
       },
-    }),
-  ]);
+    });
+    if (count !== 1) return; // a concurrent call recorded it
+    // Reconciliation may already have written the ledger row.
+    if (await tx.payoutLedger.findFirst({ where: { bidId, type: "escrow_refund" } })) return;
+    await tx.payoutLedger.createMany({
+      data: settlementRows(bid, "refunded", txHash, resumed ? { resumedEscrow: true } : {}),
+    });
+  });
 }

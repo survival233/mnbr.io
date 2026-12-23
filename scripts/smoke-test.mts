@@ -165,7 +165,7 @@ const funded = await caller(shopper.id).settlement.fundBid({ bidId: bid.id });
 ok(await escrowState(accepted.escrowId as `0x${string}`) === "funded", "on-chain state must be funded");
 ok(await usdcBalance(ESCROW) === centsToUsdc(bid.totalCents), "escrow must hold the full total");
 ok(await usdcBalance(shopperWallet) === 0n, "shopper agent wallet must be emptied");
-pass(`funded gasless, tx ${funded.txHash.slice(0, 14)}… — escrow holds $${(bid.totalCents / 100).toFixed(2)}, shopper never touched ETH`);
+pass(`funded gasless, tx ${funded.txHash?.slice(0, 14)}… — escrow holds $${(bid.totalCents / 100).toFixed(2)}, shopper never touched ETH`);
 
 step("advance purchased → in_transit → arrived (stand-in: those routers are in the original scaffold, not this tree)");
 await prisma.bid.update({

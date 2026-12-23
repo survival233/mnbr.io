@@ -12,6 +12,7 @@ import { createPublicClient, http, type Hex } from "viem";
 import { base, baseSepolia } from "viem/chains";
 import { classifyDrift, onChainToMirror, type MirrorEscrowState } from "../core/escrow-state";
 import { settlementConfig } from "./config";
+import { settlementRows } from "./settlement-ledger";
 import { HandoverEscrowAbi } from "../core/abi";
 
 import { inngest } from "./events";
@@ -25,6 +26,12 @@ export interface ReconcileOptions {
   graceMs?: number;
   /** Max escrows per multicall batch. Default 100. */
   batchSize?: number;
+  /**
+   * Also verify bids already marked released/refunded that changed within this
+   * window, so a settlement recorded without an on-chain payment is escalated.
+   * Default 7 days; pass Infinity to audit every settled bid.
+   */
+  settledLookbackMs?: number;
 }
 
 export interface ReconcileReport {
@@ -40,12 +47,19 @@ export async function reconcileEscrows(opts: ReconcileOptions = {}): Promise<Rec
   const batchSize = opts.batchSize ?? 100;
   const cutoff = new Date(Date.now() - graceMs);
 
-  // Non-terminal mirrors can still drift forward; recently-updated bids are skipped.
+  const lookbackMs = opts.settledLookbackMs ?? 7 * 24 * 60 * 60 * 1000;
+  const settledSince = new Date(Number.isFinite(lookbackMs) ? Date.now() - lookbackMs : 0);
+
+  // Non-terminal mirrors can still drift forward; settled ones must match the chain.
+  // Recently-updated bids are skipped.
   const bids = (await prisma.bid.findMany({
     where: {
       escrowId: { not: null },
-      escrowState: { in: ["none", "opened", "funded"] },
       updatedAt: { lt: cutoff },
+      OR: [
+        { escrowState: { in: ["none", "opened", "funded"] } },
+        { escrowState: { in: ["released", "refunded"] }, updatedAt: { gte: settledSince } },
+      ],
     },
     select: { id: true, escrowId: true, escrowState: true },
   })) as Array<{ id: string; escrowId: string; escrowState: MirrorEscrowState }>;
@@ -108,19 +122,11 @@ async function heal(bidId: string, escrowId: Hex, to: MirrorEscrowState) {
       const already = await tx.payoutLedger.findFirst({ where: { bidId, onchainTxHash: txHash } });
       if (!already) {
         const bid = await tx.bid.findUniqueOrThrow({ where: { id: bidId } });
-        await tx.payoutLedger.create({
-          data: {
-            bidId,
-            type: to === "released" ? "escrow_release" : "escrow_refund",
-            amountCents: to === "released"
-              ? bid.itemCostCentsSnapshot + bid.travelerFeeCents
-              : bid.totalCents,
-            currency: bid.currency,
-            onchainTxHash: txHash,
-            status: "succeeded",
-            metadata: { healedByReconciliation: true },
-          },
-        });
+        for (const data of settlementRows(bid, to === "released" ? "released" : "refunded", txHash, {
+          healedByReconciliation: true,
+        })) {
+          await tx.payoutLedger.create({ data });
+        }
       }
     }
   });

@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { refundEscrowForBid } from "@manebra/settlement/server";
+import { rethrowEscrowError } from "../escrow-errors.js";
 import { router, verifiedProcedure } from "../trpc.js";
 
 export const disputesRouter = router({
@@ -17,7 +18,7 @@ export const disputesRouter = router({
         throw new TRPCError({ code: "CONFLICT", message: "Dispute is not open." });
       }
       // asserts <status> → refunded as "admin", moves USDC, writes ledger + bid mirror
-      await refundEscrowForBid(input.bidId);
+      await refundEscrowForBid(input.bidId).catch(rethrowEscrowError);
       await ctx.prisma.dispute.update({
         where: { id: dispute.id },
         data: { status: "resolved_refund", resolutionNotes: input.notes, resolvedAt: new Date() },

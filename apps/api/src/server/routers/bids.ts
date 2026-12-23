@@ -24,7 +24,8 @@ import {
   type BidStatus,
 } from "@manebra/shared";
 import { bidIdToEscrowId, centsToUsdc } from "@manebra/settlement";
-import { EscrowNotResumableError, openOrResumeEscrow } from "@manebra/settlement/server";
+import { openOrResumeEscrow } from "@manebra/settlement/server";
+import { rethrowEscrowError } from "../escrow-errors.js";
 import { router, verifiedProcedure } from "../trpc.js";
 import { getWalletProvider } from "../wallets.js";
 
@@ -137,6 +138,7 @@ export const bidsRouter = router({
 
           // Open escrow with SERVER-COMPUTED terms frozen on the bid (computeFees output).
           const escrowId = bidIdToEscrowId(bid.id);
+          // Waits for on-chain success, so a bid is never "accepted" without an escrow.
           // Resumes an escrow left behind by an earlier attempt that failed to save.
           const { txHash, resumed } = await openOrResumeEscrow(
             {
@@ -151,12 +153,7 @@ export const bidsRouter = router({
               // Any retry within the bid's own lifetime still leaves this much.
               minRemainingSeconds: ESCROW_RECLAIM_WINDOW_S - PENDING_BID_TTL_S,
             },
-          ).catch((e: unknown) => {
-            if (e instanceof EscrowNotResumableError) {
-              throw new TRPCError({ code: "CONFLICT", message: e.message, cause: e });
-            }
-            throw e;
-          });
+          ).catch(rethrowEscrowError);
 
           // Mirror the on-chain open and record the ledger entry, emitting ONE
           // domain event in the SAME transaction (outbox → exactly-once).

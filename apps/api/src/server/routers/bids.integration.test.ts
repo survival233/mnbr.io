@@ -1,114 +1,32 @@
-/**
- * bids.accept against a REAL Postgres and the REAL HandoverEscrow contract. Opt-in:
- *   npm run contracts:build -w @manebra/settlement && anvil --chain-id 84532
- *   TEST_DATABASE_URL=<migrated throwaway db> TEST_RPC_URL=http://127.0.0.1:8545 npx vitest run
- * Use a separate database from @manebra/db's integration tests, which drop tables.
- */
+/** bids.accept against real Postgres and the real contract. See integration-harness.ts to run. */
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bidIdToEscrowId, centsToUsdc } from "@manebra/settlement";
 import { HandoverEscrowAbi } from "@manebra/settlement/abi";
-import { createPublicClient, createWalletClient, http, type Hex } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
+import { integrationEnabled, setupIntegration, WALLET_SEED } from "./integration-harness.js";
 
-const url = process.env.TEST_DATABASE_URL?.trim();
-const rpc = process.env.TEST_RPC_URL?.trim();
-for (const target of [url, rpc]) {
-  if (target && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname)) {
-    throw new Error("TEST_DATABASE_URL and TEST_RPC_URL must be local and throwaway");
-  }
-}
-// Anvil's public dev account #1: deployer, operator and attestor on the local chain.
-const DEV_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 const DAY = 24 * 3600;
-const WALLET_SEED = "integration-test-wallet-seed";
 
-describe.skipIf(!url || !rpc)("bids.accept on postgres + anvil", () => {
-  let db: typeof import("@manebra/db");
-  let server: typeof import("@manebra/settlement/server");
-  let shopperId: string;
+describe.skipIf(!integrationEnabled)("bids.accept on postgres + anvil", () => {
+  let env: Awaited<ReturnType<typeof setupIntegration>>;
+  let db: (typeof env)["db"];
+  let server: (typeof env)["server"];
   let accept: (input: { bidId: string; idempotencyKey?: string }) => Promise<unknown>;
   let bidId: string;
-  let itemRequestId: string;
-  let travelerId: string;
-  let tripId: string;
-
-  const newBid = async () =>
-    (
-      await db.prisma.bid.create({
-        data: {
-          itemRequestId, travelerId, tripId,
-          itemCostCentsSnapshot: 10_000, travelerFeeCents: 2_000, commissionCents: 1_200, totalCents: 13_200,
-          promisedDeliveryDate: new Date("2027-01-10"),
-        },
-      })
-    ).id;
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = url;
-    const account = privateKeyToAccount(DEV_KEY);
-    const wallet = createWalletClient({ account, chain: baseSepolia, transport: http(rpc) });
-    const artifact = JSON.parse(
-      readFileSync(
-        new URL("../../../../../packages/settlement/contracts/out/HandoverEscrow.sol/HandoverEscrow.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    const hash = await wallet.deployContract({
-      abi: HandoverEscrowAbi,
-      bytecode: artifact.bytecode.object as Hex,
-      args: [account.address, account.address, account.address, account.address, account.address],
-    });
-    const { contractAddress } = await createPublicClient({
-      chain: baseSepolia,
-      transport: http(rpc),
-    }).waitForTransactionReceipt({ hash });
-    // Settlement config is parsed on import, so set it before importing the router.
-    Object.assign(process.env, {
-      CHAIN_ENV: "testnet",
-      RPC_URL: rpc,
-      HANDOVER_ESCROW_ADDRESS: contractAddress,
-      ATTESTOR_PRIVATE_KEY: DEV_KEY,
-      OPERATOR_PRIVATE_KEY: DEV_KEY,
-      WALLET_PROVIDER: "local",
-      LOCAL_WALLET_SEED: WALLET_SEED,
-    });
-    server = await import("@manebra/settlement/server");
-    db = await import("@manebra/db");
+    env = await setupIntegration();
+    ({ db, server } = env);
     const { bidsRouter } = await import("./bids.js");
-    const user = (role: "shopper" | "traveler") => {
-      const id = randomUUID();
-      return db.prisma.user.create({
-        data: { id, email: `${id}@example.test`, fullName: role, userRole: role, isVerified: true },
-      });
-    };
-    const shopper = await user("shopper");
-    shopperId = shopper.id;
-    travelerId = (await user("traveler")).id;
-    tripId = (
-      await db.prisma.travelerTrip.create({
-        data: {
-          travelerId, direction: "us_to_gh", departureCity: "Newark", destinationCity: "Accra",
-          departureDate: new Date("2027-01-05"), luggageCapacityKg: 10,
-        },
-      })
-    ).id;
-    itemRequestId = (
-      await db.prisma.itemRequest.create({
-        data: {
-          shopperId: shopper.id, itemName: "Phone", itemCostCents: 10_000, category: "electronics",
-          direction: "us_to_gh", destinationCity: "Accra", expiresAt: new Date("2027-02-01"),
-        },
-      })
-    ).id;
-    accept = bidsRouter.createCaller({ prisma: db.prisma, userId: shopper.id }).accept;
+    accept = bidsRouter.createCaller({ prisma: db.prisma, userId: env.shopperId }).accept;
   });
   beforeEach(async () => {
-    bidId = await newBid();
+    bidId = await env.newBid();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await env.anvil("evm_setAutomine", [true]);
+  });
   afterAll(() => db.prisma.$disconnect());
 
   const effects = async () => ({
@@ -133,8 +51,8 @@ describe.skipIf(!url || !rpc)("bids.accept on postgres + anvil", () => {
       functionName: "open",
       args: [
         bidIdToEscrowId(bidId),
-        (await provider.getOrCreateWallet(shopperId, "shopper_agent")).address,
-        (await provider.getOrCreateWallet(travelerId, "traveler_agent")).address,
+        (await provider.getOrCreateWallet(env.shopperId, "shopper_agent")).address,
+        (await provider.getOrCreateWallet(env.travelerId, "traveler_agent")).address,
         centsToUsdc(12_000),
         centsToUsdc(over.fee ?? 1_200),
         BigInt(Math.floor(Date.now() / 1000) + (over.deadlineIn ?? 14 * DAY)),
@@ -169,7 +87,7 @@ describe.skipIf(!url || !rpc)("bids.accept on postgres + anvil", () => {
   it("reports a key reused for another bid as CONFLICT", async () => {
     const key = randomUUID();
     await accept({ bidId, idempotencyKey: key });
-    await expect(accept({ bidId: await newBid(), idempotencyKey: key })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(accept({ bidId: await env.newBid(), idempotencyKey: key })).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("leaves no trace when the chain call fails, and a retry succeeds", async () => {
@@ -183,15 +101,7 @@ describe.skipIf(!url || !rpc)("bids.accept on postgres + anvil", () => {
 
   it.each([true, false])("recovers when the save fails after the escrow opened (keyed: %s)", async (keyed) => {
     const input = { bidId, ...(keyed ? { idempotencyKey: bidId } : {}) };
-    const name = `f_${bidId.replace(/-/g, "_")}`;
-    await db.prisma.$executeRawUnsafe(
-      `ALTER TABLE payout_ledger ADD CONSTRAINT "${name}" CHECK (bid_id <> '${bidId}') NOT VALID`,
-    );
-    try {
-      await expect(accept(input)).rejects.toThrow();
-    } finally {
-      await db.prisma.$executeRawUnsafe(`ALTER TABLE payout_ledger DROP CONSTRAINT "${name}"`);
-    }
+    await env.withFailingSave(bidId, () => expect(accept(input)).rejects.toThrow());
     expect(await effects()).toEqual(untouched);
     const [opened] = await opens();
     expect(opened).toBeDefined();
@@ -223,5 +133,32 @@ describe.skipIf(!url || !rpc)("bids.accept on postgres + anvil", () => {
       message: expect.stringMatching(message),
     });
     expect(await effects()).toEqual(untouched);
+  });
+
+  it("does not accept when the transaction is sent but reverts on-chain", async () => {
+    const send = server.operatorClient.writeContract;
+    const spy = vi.spyOn(server.operatorClient, "writeContract").mockImplementationOnce(((req: any) =>
+      // A zero payer reverts; the explicit gas skips estimation so it is still mined.
+      send({ ...req, gas: 200_000n, args: [req.args[0], `0x${"0".repeat(40)}`, ...req.args.slice(2)] })) as any);
+    await expect(accept({ bidId, idempotencyKey: bidId })).rejects.toThrow(/did not succeed on-chain/);
+    expect(await effects()).toEqual(untouched);
+    spy.mockRestore();
+    await accept({ bidId, idempotencyKey: bidId });
+    expect(await effects()).toEqual(once);
+  });
+
+  it("reports TIMEOUT while unconfirmed, then resumes once the transaction lands", async () => {
+    const client = server.settlementPublicClient;
+    const wait = client.waitForTransactionReceipt;
+    vi.spyOn(client, "waitForTransactionReceipt").mockImplementation((args) => wait({ ...args, timeout: 300 }));
+    await env.anvil("evm_setAutomine", [false]);
+    await expect(accept({ bidId, idempotencyKey: bidId })).rejects.toMatchObject({ code: "TIMEOUT" });
+    // Retrying while the first is still pending must not double-open or record anything.
+    await expect(accept({ bidId, idempotencyKey: bidId })).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(await effects()).toEqual(untouched);
+    await env.anvil("evm_mine");
+    await accept({ bidId, idempotencyKey: bidId });
+    expect(await effects()).toEqual(once);
+    expect(await opens()).toHaveLength(1);
   });
 });

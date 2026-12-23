@@ -2,14 +2,13 @@
  * Open an escrow, or resume one this bid already opened.
  *
  * Escrow ids are single-use, so if open() lands but the caller then fails to save
- * it, a plain retry reverts forever. The chain is the source of truth: when the
- * escrow already exists with exactly our terms and enough time left, carry on.
+ * it, a plain retry reverts forever. An existing escrow is adopted only when it has
+ * exactly our terms and enough time left.
  */
 import { isAddressEqual, type Address, type Hex } from "viem";
-import { HandoverEscrowAbi } from "../core/abi";
 import { OnChainEscrowState } from "../core/escrow-state";
 import { settlementPublicClient } from "./attestor";
-import { settlementConfig } from "./config";
+import { escrowContract, moveEscrow, type EscrowMove } from "./escrow-tx";
 import { operatorClient } from "./operator";
 
 export interface EscrowTerms {
@@ -28,9 +27,7 @@ export class EscrowNotResumableError extends Error {
   }
 }
 
-const contract = { address: settlementConfig.escrowAddress, abi: HandoverEscrowAbi } as const;
-
-export async function openOrResumeEscrow(
+export function openOrResumeEscrow(
   terms: EscrowTerms,
   opts: {
     /** Seconds from now until the payer may reclaim, for a newly opened escrow. */
@@ -38,35 +35,39 @@ export async function openOrResumeEscrow(
     /** Least time an existing escrow must have left; less would let the payer reclaim mid-delivery. */
     minRemainingSeconds: number;
   },
-): Promise<{ txHash: Hex | null; resumed: boolean }> {
-  if (await isOurs(terms, opts.minRemainingSeconds)) return resume(terms.escrowId);
-  try {
-    const txHash = await operatorClient.writeContract({
-      ...contract,
-      functionName: "open",
-      args: [
-        terms.escrowId,
-        terms.payer,
-        terms.payee,
-        terms.payeeAmount,
-        terms.feeAmount,
-        BigInt(nowSeconds() + opts.windowSeconds),
-      ],
-    });
-    return { txHash, resumed: false };
-  } catch (error) {
-    // A concurrent request may have opened it after our first look.
-    if (await isOurs(terms, opts.minRemainingSeconds)) return resume(terms.escrowId);
-    throw error;
-  }
+): Promise<EscrowMove> {
+  return moveEscrow({
+    escrowId: terms.escrowId,
+    target: OnChainEscrowState.Opened,
+    reached: (blockTag) => isOurs(terms, opts.minRemainingSeconds, blockTag),
+    // open() is onlyOperator: the attestor key would revert where the roles differ (Sepolia).
+    send: () =>
+      operatorClient.writeContract({
+        ...escrowContract,
+        functionName: "open",
+        args: [
+          terms.escrowId,
+          terms.payer,
+          terms.payee,
+          terms.payeeAmount,
+          terms.feeAmount,
+          BigInt(nowSeconds() + opts.windowSeconds),
+        ],
+      }),
+  });
 }
 
 /** True if the escrow is open with our terms, false if none exists; throws if it is unusable. */
-async function isOurs(terms: EscrowTerms, minRemainingSeconds: number): Promise<boolean> {
+async function isOurs(
+  terms: EscrowTerms,
+  minRemainingSeconds: number,
+  blockTag: "latest" | "pending",
+): Promise<boolean> {
   const [payer, payee, payeeAmount, feeAmount, refundDeadline, state] = await settlementPublicClient.readContract({
-    ...contract,
+    ...escrowContract,
     functionName: "escrows",
     args: [terms.escrowId],
+    blockTag,
   });
   if (state === OnChainEscrowState.None) return false;
   if (
@@ -82,22 +83,6 @@ async function isOurs(terms: EscrowTerms, minRemainingSeconds: number): Promise<
     throw new EscrowNotResumableError("deadline_too_close");
   }
   return true;
-}
-
-/** Best effort: the hash is for audit only, so a failed log lookup must not block recovery. */
-async function resume(escrowId: Hex): Promise<{ txHash: Hex | null; resumed: true }> {
-  try {
-    const logs = await settlementPublicClient.getContractEvents({
-      ...contract,
-      eventName: "EscrowOpened",
-      args: { escrowId },
-      fromBlock: "earliest",
-      toBlock: "latest",
-    });
-    return { txHash: logs[0]?.transactionHash ?? null, resumed: true };
-  } catch {
-    return { txHash: null, resumed: true };
-  }
 }
 
 function nowSeconds(): number {
