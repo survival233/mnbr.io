@@ -6,6 +6,7 @@ import { prisma } from "@manebra/db";
 import { inngest } from "./client.js";
 import { reconcileEscrows, onReleaseScheduled } from "@manebra/settlement/server";
 import { proposeMatchesForItem } from "@manebra/agents/matching";
+import { sendReclaimAlerts } from "../alerts/reclaim-alerts.js";
 
 /**
  * 1. Escrow release after the 48h dispute window (final settlement). While a dispute
@@ -38,6 +39,12 @@ export const settlementReconcile = inngest.createFunction(
     }
     return report;
   },
+);
+
+/** Email admins before an escrow's refund deadline lets the shopper take the money back. */
+export const reclaimAlerts = inngest.createFunction(
+  { id: "reclaim-alerts", concurrency: 1, triggers: [{ cron: "15 * * * *" }] },
+  async ({ step }) => step.run("alert", () => sendReclaimAlerts()),
 );
 
 /** 3. Matching agent sweep over open, approved items (advisory proposals). */
@@ -91,6 +98,7 @@ export const onNegotiationAgreed = inngest.createFunction(
 export const functions = [
   escrowRelease,
   settlementReconcile,
+  reclaimAlerts,
   matchingSweep,
   onMatchProposed,
   onTripsSynced,

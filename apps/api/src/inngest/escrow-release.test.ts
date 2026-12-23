@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const onReleaseScheduled = vi.hoisted(() => vi.fn());
 vi.mock("@manebra/settlement/server", () => ({ onReleaseScheduled, reconcileEscrows: vi.fn() }));
 vi.mock("@manebra/agents/matching", () => ({}));
+vi.mock("../alerts/reclaim-alerts.js", () => ({}));
 vi.mock("@manebra/db", () => ({ prisma: {} }));
 vi.mock("./client.js", () => ({ inngest: { createFunction: (_config: unknown, handler: unknown) => handler } }));
 
