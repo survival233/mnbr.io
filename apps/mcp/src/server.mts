@@ -4,7 +4,7 @@
  * Any MCP client (Claude Desktop, Cursor, an SDK agent…) can drive the real
  * marketplace lifecycle: seed users → create item request → match travelers →
  * place/accept bids (on-chain escrow) → gasless funding → handover → release
- * or dispute/refund. Every tool calls the REAL tRPC routers / engines — the
+ * or dispute. Every tool calls the REAL tRPC routers / engines — the
  * LLM orchestrates, the kernel computes; no model ever authors an amount.
  *
  * Run:  npm run mcp   (stdio transport)
@@ -113,8 +113,9 @@ const USDC = getAddress(env.USDC_ADDRESS!);
 // ── platform imports AFTER env is final (settlement config parses at import) ─
 const { appRouter } = await import("../../api/src/server/routers/_app.js");
 const { prisma } = await import("@manebra/db");
-const { onReleaseScheduled, reconcileEscrows } = await import("@manebra/settlement/server");
+const { onReleaseScheduled, reconcileEscrows, DISPUTE_WINDOW_MS } = await import("@manebra/settlement/server");
 const { onChainToMirror, centsToUsdc, HandoverEscrowAbi } = await import("@manebra/settlement");
+const { isFundsHeld } = await import("@manebra/shared");
 const { rankTripsForItem } = await import("@manebra/agents/matching");
 
 const caller = (userId: string) => appRouter.createCaller({ prisma, userId });
@@ -128,6 +129,16 @@ const chainState = async (escrowId: string) =>
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const json = (o: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(o, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
 const fail = (msg: string) => ({ content: [{ type: "text" as const, text: `ERROR: ${msg}` }], isError: true as const });
+
+/**
+ * True only for an anvil/hardhat node on this machine. The chain id proves nothing (local
+ * chains reuse Base Sepolia's), and a localhost URL may be a real node or a tunnel to one.
+ */
+async function isDevChain(): Promise<boolean> {
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(env.RPC_URL!).hostname)) return false;
+  const version = await pub.request({ method: "web3_clientVersion" }).catch(() => "");
+  return /^(anvil|hardhat)/i.test(version);
+}
 
 async function bidView(bidId: string) {
   const b = await prisma.bid.findUniqueOrThrow({ where: { id: bidId }, include: { itemRequest: true, ledgerEntries: true } });
@@ -379,21 +390,33 @@ server.registerTool("confirm_handover", {
 });
 
 server.registerTool("release_escrow", {
-  description: "Execute the post-dispute-window release NOW (the Inngest step body, invoked directly instead of waiting 48h). Pays traveler + treasury on-chain.",
+  description: "Execute the post-dispute-window release (the Inngest step body, invoked directly). Pays traveler + treasury on-chain. Refused while a dispute is unresolved. The 48h dispute window can be skipped only on a local dev chain.",
   inputSchema: { bidId: z.string().uuid() },
 }, async (a) => {
-  await onReleaseScheduled(a.bidId);
-  return json(await bidView(a.bidId));
+  // MCP callers are not authenticated, so they must not be able to cut the dispute window short.
+  if (!(await isDevChain())) {
+    const { deliveredAt } = await prisma.bid.findUniqueOrThrow({ where: { id: a.bidId } });
+    if (!deliveredAt) return fail("bid has not been delivered");
+    const opensAt = deliveredAt.getTime() + DISPUTE_WINDOW_MS;
+    if (Date.now() < opensAt) return fail(`dispute window is open until ${new Date(opensAt).toISOString()}`);
+  }
+  const outcome = await onReleaseScheduled(a.bidId);
+  if (outcome === "held") return fail("bid has an unresolved dispute; nothing was paid");
+  return json({ outcome, ...(await bidView(a.bidId)) });
 });
 
-server.registerTool("open_dispute_and_refund", {
-  description: "Open a dispute on a funded bid and resolve it as an on-chain refund: full total returns to the shopper, commission forgone.",
-  inputSchema: { bidId: z.string().uuid(), reason: z.enum(["item_not_as_described", "item_damaged", "no_show", "payment_issue", "other"]).default("item_not_as_described"), notes: z.string().default("resolved via MCP") },
+// MCP callers are not authenticated, so this only opens the dispute. Refunding needs a
+// real admin (disputes.resolveRefund); never call it from here on an admin's behalf.
+server.registerTool("open_dispute", {
+  description: "Shopper opens a dispute on a bid whose funds are in escrow. Moves no money: a platform admin must review it and issue any refund.",
+  inputSchema: { bidId: z.string().uuid(), reason: z.enum(["item_not_as_described", "item_damaged", "no_show", "payment_issue", "other"]).default("item_not_as_described") },
 }, async (a) => {
   const bid = await prisma.bid.findUniqueOrThrow({ where: { id: a.bidId }, include: { itemRequest: true } });
-  const dispute = await prisma.dispute.create({ data: { bidId: a.bidId, openedBy: bid.itemRequest.shopperId, reason: a.reason, status: "open" } });
-  await caller(bid.itemRequest.shopperId).disputes.resolveRefund({ bidId: a.bidId, disputeId: dispute.id, notes: a.notes });
-  return json(await bidView(a.bidId));
+  if (!isFundsHeld(bid.status)) return fail(`bid is ${bid.status}; only a bid with funds in escrow can be disputed here`);
+  const dispute =
+    (await prisma.dispute.findFirst({ where: { bidId: a.bidId, status: "open" } })) ??
+    (await prisma.dispute.create({ data: { bidId: a.bidId, openedBy: bid.itemRequest.shopperId, reason: a.reason, status: "open" } }));
+  return json({ disputeId: dispute.id, disputeStatus: dispute.status, next: "awaiting admin review", ...(await bidView(a.bidId)) });
 });
 
 server.registerTool("get_bid", {

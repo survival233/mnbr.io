@@ -18,6 +18,32 @@ function dbConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
+/**
+ * Self-provision the table (CREATE TABLE IF NOT EXISTS) so durable dedupe works
+ * on the free tier without a Prisma migration / Shell. Mirrors the migration in
+ * prisma/migrations/.../processed_webhooks. Best-effort: if it fails, the create
+ * below still throws and the caller falls back to in-memory.
+ */
+let ensured = false;
+async function ensureTable(prisma: Prisma): Promise<void> {
+  if (ensured) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "processed_webhooks" (
+      "id" TEXT NOT NULL,
+      "provider" VARCHAR(32) NOT NULL,
+      "event_id" VARCHAR(255) NOT NULL,
+      "received_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "processed_webhooks_pkey" PRIMARY KEY ("id")
+    )`);
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "processed_webhooks_provider_event" ON "processed_webhooks"("provider", "event_id")`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "processed_webhooks_received_at_idx" ON "processed_webhooks"("received_at")`,
+  );
+  ensured = true;
+}
+
 let sincePrune = 0;
 
 /**
@@ -29,11 +55,12 @@ export async function rememberWebhookEvent(provider: string, eventId: string): P
   if (!eventId) return true;
   if (!dbConfigured()) throw new Error("webhook idempotency: no DATABASE_URL");
   const prisma = await getPrisma();
+  await ensureTable(prisma); // self-provision so no migration/Shell is needed
   try {
     await prisma.processedWebhook.create({ data: { id: randomUUID(), provider, eventId } });
   } catch (e: any) {
     if (e?.code === "P2002") return false; // unique(provider, eventId) → duplicate
-    throw e; // e.g. P2021 (table missing) → caller falls back to in-memory
+    throw e; // unexpected DB error → caller falls back to in-memory
   }
   // Opportunistically bound table growth.
   if (++sincePrune >= 200) {

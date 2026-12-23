@@ -36,3 +36,32 @@ export {
 } from "./models/traveler.card";
 export type { StoredCard } from "./models/traveler.card";
 export { rememberWebhookEvent } from "./webhook-events";
+export { kvConfigured, kvLoad, kvPut, kvPutMany, kvDelete } from "./agent-kv";
+export {
+  outboxConfigured,
+  outboxStore,
+  pgOutboxStore,
+  withOutbox,
+  drainOutbox,
+  startOutboxDrain,
+  InMemoryOutboxStore,
+} from "./outbox";
+export type {
+  OutboxStore,
+  OutboxContext,
+  OutboxEmit,
+  StoredEvent,
+  DrainResult,
+} from "./outbox";
+export {
+  runIdempotent,
+  idempotent,
+  idemStore,
+  pgIdemStore,
+  InMemoryIdemStore,
+  requestDigest,
+  idempotencyConfigured,
+  IdempotencyConflict,
+  IdempotencyInProgress,
+} from "./idempotency";
+export type { IdemStore, IdemRecord, IdemStatus, ClaimResult } from "./idempotency";

@@ -7,15 +7,17 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { assertTransition, type BidStatus } from "@manebra/shared";
-import { bidIdToEscrowId, centsToUsdc } from "@manebra/settlement";
+import { bidIdToEscrowId, centsToUsdc, OnChainEscrowState } from "@manebra/settlement";
 import {
   attestorClient,
   settlementPublicClient,
   settlementConfig,
   authorizeEscrowFunding,
   SpendRejectedError,
+  transitionEscrow,
 } from "@manebra/settlement/server";
 import { HandoverEscrowAbi } from "@manebra/settlement/abi";
+import { rethrowEscrowError } from "../escrow-errors.js";
 import { router, verifiedProcedure } from "../trpc.js";
 import { getWalletProvider } from "../wallets.js";
 
@@ -40,73 +42,80 @@ export const settlementRouter = router({
         include: { itemRequest: true },
       });
       if (!bid || bid.itemRequest.shopperId !== ctx.user.id) throw new TRPCError({ code: "NOT_FOUND" });
-      if (bid.status !== "accepted" || bid.escrowState !== "opened") {
+      // "funded" here means the payment landed and reconciliation saw it before we recorded it.
+      if (bid.status !== "accepted" || (bid.escrowState !== "opened" && bid.escrowState !== "funded")) {
         throw new TRPCError({ code: "CONFLICT", message: "Bid is not awaiting funding." });
       }
       assertTransition(bid.status as BidStatus, "funded", "system");
 
-      const provider = getWalletProvider();
-      const shopperW = await provider.getOrCreateWallet(ctx.user.id, "shopper_agent");
-
-      // Token EIP-712 domain read ON-CHAIN (never hardcoded).
-      const usdc = usdcAddress();
-      const [name, version] = await Promise.all([
-        settlementPublicClient.readContract({ address: usdc, abi: erc20MetaAbi, functionName: "name" }),
-        settlementPublicClient.readContract({ address: usdc, abi: erc20MetaAbi, functionName: "version" }),
-      ]);
-
-      // Daily window: sum today's escrow_fund ledger rows for this shopper's bids.
-      const since = new Date(Date.now() - 24 * 3600 * 1000);
-      const agg = await ctx.prisma.payoutLedger.aggregate({
-        _sum: { amountCents: true },
-        where: {
-          type: "escrow_fund",
-          status: "succeeded",
-          createdAt: { gte: since },
-          bid: { itemRequest: { shopperId: ctx.user.id } },
-        },
-      });
-      const spentToday = centsToUsdc(agg._sum.amountCents ?? 0);
-
-      let auth;
-      try {
-        auth = await authorizeEscrowFunding({
-          wallet: shopperW,
-          policy: {
-            maxPerTxBaseUnits: centsToUsdc(Number(process.env.SPEND_MAX_PER_TX_CENTS ?? 50_000)),
-            dailyCapBaseUnits: centsToUsdc(Number(process.env.SPEND_DAILY_CAP_CENTS ?? 100_000)),
-            allowedContracts: [settlementConfig.escrowAddress],
-          },
-          window: { spentTodayBaseUnits: spentToday },
-          tokenDomain: { name, version, chainId: attestorClient.chain!.id, verifyingContract: usdc },
-          escrow: settlementConfig.escrowAddress,
-          totalBaseUnits: centsToUsdc(bid.totalCents),
-        });
-      } catch (e) {
-        if (e instanceof SpendRejectedError) {
-          throw new TRPCError({ code: "FORBIDDEN", message: `Spending policy: ${e.reason}` });
-        }
-        throw e;
-      }
-
-      // Relay (platform pays gas; the shopper sent zero transactions).
       const escrowId = bidIdToEscrowId(bid.id);
-      const v = parseInt(auth.signature.slice(130, 132), 16);
-      const r = auth.signature.slice(0, 66) as `0x${string}`;
-      const s = ("0x" + auth.signature.slice(66, 130)) as `0x${string}`;
-      const txHash = await attestorClient.writeContract({
-        address: settlementConfig.escrowAddress,
-        abi: HandoverEscrowAbi,
-        functionName: "fundWithAuthorization",
-        args: [escrowId, auth.validAfter, auth.validBefore, auth.nonce, v, r, s],
-      });
+      // Returns only once the USDC is confirmed in escrow. If an earlier attempt
+      // already landed, nothing is signed or sent again.
+      const { txHash, resumed } = await transitionEscrow(escrowId, OnChainEscrowState.Funded, async () => {
+        const provider = getWalletProvider();
+        const shopperW = await provider.getOrCreateWallet(ctx.user.id, "shopper_agent");
 
-      await ctx.prisma.$transaction([
-        ctx.prisma.bid.update({
-          where: { id: bid.id },
+        // Token EIP-712 domain read ON-CHAIN (never hardcoded).
+        const usdc = usdcAddress();
+        const [name, version] = await Promise.all([
+          settlementPublicClient.readContract({ address: usdc, abi: erc20MetaAbi, functionName: "name" }),
+          settlementPublicClient.readContract({ address: usdc, abi: erc20MetaAbi, functionName: "version" }),
+        ]);
+
+        // Daily window: sum today's escrow_fund ledger rows for this shopper's bids.
+        const since = new Date(Date.now() - 24 * 3600 * 1000);
+        const agg = await ctx.prisma.payoutLedger.aggregate({
+          _sum: { amountCents: true },
+          where: {
+            type: "escrow_fund",
+            status: "succeeded",
+            createdAt: { gte: since },
+            bid: { itemRequest: { shopperId: ctx.user.id } },
+          },
+        });
+        const spentToday = centsToUsdc(agg._sum.amountCents ?? 0);
+
+        let auth;
+        try {
+          auth = await authorizeEscrowFunding({
+            wallet: shopperW,
+            policy: {
+              maxPerTxBaseUnits: centsToUsdc(Number(process.env.SPEND_MAX_PER_TX_CENTS ?? 50_000)),
+              dailyCapBaseUnits: centsToUsdc(Number(process.env.SPEND_DAILY_CAP_CENTS ?? 100_000)),
+              allowedContracts: [settlementConfig.escrowAddress],
+            },
+            window: { spentTodayBaseUnits: spentToday },
+            tokenDomain: { name, version, chainId: attestorClient.chain!.id, verifyingContract: usdc },
+            escrow: settlementConfig.escrowAddress,
+            totalBaseUnits: centsToUsdc(bid.totalCents),
+          });
+        } catch (e) {
+          if (e instanceof SpendRejectedError) {
+            throw new TRPCError({ code: "FORBIDDEN", message: `Spending policy: ${e.reason}` });
+          }
+          throw e;
+        }
+
+        // Relay (platform pays gas; the shopper sent zero transactions).
+        const v = parseInt(auth.signature.slice(130, 132), 16);
+        const r = auth.signature.slice(0, 66) as `0x${string}`;
+        const s = ("0x" + auth.signature.slice(66, 130)) as `0x${string}`;
+        return attestorClient.writeContract({
+          address: settlementConfig.escrowAddress,
+          abi: HandoverEscrowAbi,
+          functionName: "fundWithAuthorization",
+          args: [escrowId, auth.validAfter, auth.validBefore, auth.nonce, v, r, s],
+        });
+      }).catch(rethrowEscrowError);
+
+      await ctx.prisma.$transaction(async (tx) => {
+        // Compare-and-set: concurrent requests share one payment; only one records it.
+        const { count } = await tx.bid.updateMany({
+          where: { id: bid.id, status: "accepted" },
           data: { status: "funded", fundedAt: new Date(), escrowState: "funded", escrowFundTxHash: txHash },
-        }),
-        ctx.prisma.payoutLedger.create({
+        });
+        if (count !== 1) throw new TRPCError({ code: "CONFLICT", message: "Bid is not awaiting funding." });
+        await tx.payoutLedger.create({
           data: {
             bidId: bid.id,
             type: "escrow_fund",
@@ -114,10 +123,11 @@ export const settlementRouter = router({
             currency: bid.currency,
             onchainTxHash: txHash,
             status: "succeeded",
+            ...(resumed ? { metadata: { resumedEscrow: true } } : {}),
           },
-        }),
-        ctx.prisma.itemRequest.update({ where: { id: bid.itemRequestId }, data: { status: "funded" } }),
-      ]);
+        });
+        await tx.itemRequest.update({ where: { id: bid.itemRequestId }, data: { status: "funded" } });
+      });
 
       return { status: "funded" as const, txHash };
     }),

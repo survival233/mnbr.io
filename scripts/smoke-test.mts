@@ -101,8 +101,9 @@ const days = (n: number) => new Date(Date.now() + n * 24 * 3600 * 1000);
 step("cleanup previous smoke-test data");
 const SHOPPER_EMAIL = "smoke-shopper@manebra.test";
 const TRAVELER_EMAIL = "smoke-traveler@manebra.test";
+const ADMIN_EMAIL = "smoke-admin@manebra.test";
 {
-  const old = await prisma.user.findMany({ where: { email: { in: [SHOPPER_EMAIL, TRAVELER_EMAIL] } } });
+  const old = await prisma.user.findMany({ where: { email: { in: [SHOPPER_EMAIL, TRAVELER_EMAIL, ADMIN_EMAIL] } } });
   const ids = old.map((u) => u.id);
   if (ids.length) {
     await prisma.payoutLedger.deleteMany({ where: { bid: { travelerId: { in: ids } } } });
@@ -118,13 +119,17 @@ const TRAVELER_EMAIL = "smoke-traveler@manebra.test";
 pass("db clean");
 
 // ── Seed principals (verified + active so verifiedProcedure admits them) ──
-step("seed shopper + traveler users, item request, trip");
+step("seed shopper + traveler + admin users, item request, trip");
 const shopper = await prisma.user.create({
   data: { id: randomUUID(), email: SHOPPER_EMAIL, fullName: "Smoke Shopper", userRole: "both", isVerified: true, trustScore: 200, totalDeliveries: 10 },
 });
 const traveler = await prisma.user.create({
   data: { id: randomUUID(), email: TRAVELER_EMAIL, fullName: "Smoke Traveler", userRole: "both", isVerified: true, trustScore: 200, totalDeliveries: 10 },
 });
+const admin = await prisma.user.create({
+  data: { id: randomUUID(), email: ADMIN_EMAIL, fullName: "Smoke Admin", userRole: "both", isVerified: true },
+});
+env.ADMIN_USER_IDS = admin.id; // this process only
 const makeItem = () =>
   prisma.itemRequest.create({
     data: {
@@ -165,7 +170,7 @@ const funded = await caller(shopper.id).settlement.fundBid({ bidId: bid.id });
 ok(await escrowState(accepted.escrowId as `0x${string}`) === "funded", "on-chain state must be funded");
 ok(await usdcBalance(ESCROW) === centsToUsdc(bid.totalCents), "escrow must hold the full total");
 ok(await usdcBalance(shopperWallet) === 0n, "shopper agent wallet must be emptied");
-pass(`funded gasless, tx ${funded.txHash.slice(0, 14)}… — escrow holds $${(bid.totalCents / 100).toFixed(2)}, shopper never touched ETH`);
+pass(`funded gasless, tx ${funded.txHash?.slice(0, 14)}… — escrow holds $${(bid.totalCents / 100).toFixed(2)}, shopper never touched ETH`);
 
 step("advance purchased → in_transit → arrived (stand-in: those routers are in the original scaffold, not this tree)");
 await prisma.bid.update({
@@ -211,13 +216,20 @@ ok(await escrowState(accepted2.escrowId as `0x${string}`) === "funded", "2nd esc
 const dispute = await prisma.dispute.create({
   data: { bidId: bid2.id, openedBy: shopper.id, reason: "item_not_as_described", status: "open" },
 });
-await caller(shopper.id).disputes.resolveRefund({ bidId: bid2.id, disputeId: dispute.id, notes: "smoke test refund" });
+const refundInput = { bidId: bid2.id, disputeId: dispute.id, notes: "smoke test refund" };
+for (const party of [shopper, traveler]) {
+  const denied = await caller(party.id).disputes.resolveRefund(refundInput).then(() => null, (e) => e);
+  ok(denied?.code === "FORBIDDEN", "a party to the bid must not be able to refund it");
+}
+ok(await escrowState(accepted2.escrowId as `0x${string}`) === "funded", "denied refunds must not move funds");
+await caller(admin.id).disputes.resolveRefund(refundInput);
 ok(await escrowState(accepted2.escrowId as `0x${string}`) === "refunded", "2nd escrow must be refunded on-chain");
 ok(await usdcBalance(shopperWallet) === centsToUsdc(bid2.totalCents), "full total must return to the shopper agent wallet");
 const bid2Final = await prisma.bid.findUniqueOrThrow({ where: { id: bid2.id } });
 ok(bid2Final.status === "refunded" && bid2Final.escrowState === "refunded", "db must mirror the refund");
 const disputeFinal = await prisma.dispute.findUniqueOrThrow({ where: { id: dispute.id } });
 ok(disputeFinal.status === "resolved_refund", "dispute must be resolved_refund");
+ok(disputeFinal.resolvedBy === admin.id, "dispute must record the admin who resolved it");
 pass(`REFUNDED: full $${(bid2.totalCents / 100).toFixed(2)} back to shopper, commission forgone, dispute closed`);
 
 // ═══ Reconciliation seam ═══

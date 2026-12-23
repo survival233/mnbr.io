@@ -7,12 +7,22 @@ import { inngest } from "./client.js";
 import { reconcileEscrows, onReleaseScheduled } from "@manebra/settlement/server";
 import { proposeMatchesForItem } from "@manebra/agents/matching";
 
-/** 1. Escrow release after the 48h dispute window (final settlement). */
+/**
+ * 1. Escrow release after the 48h dispute window (final settlement). While a dispute
+ * is unresolved, keep checking: this run is the only thing that will pay the traveler
+ * if the dispute is later resolved in their favour.
+ */
 export const escrowRelease = inngest.createFunction(
   { id: "escrow-release", triggers: [{ event: "settlement/escrow.release.scheduled" }] },
   async ({ event, step }) => {
     await step.sleepUntil("dispute-window", new Date(event.data.notBefore as number));
-    await step.run("release", () => onReleaseScheduled(event.data.bidId as string));
+    const release = () => onReleaseScheduled(event.data.bidId as string);
+    let outcome = await step.run("release", release);
+    for (let n = 1; outcome === "held"; n++) {
+      await step.sleep(`dispute-open-${n}`, "12h"); // two steps per check: ~250 days within Inngest's 1000-step limit
+      outcome = await step.run(`release-${n}`, release);
+    }
+    return { outcome };
   },
 );
 

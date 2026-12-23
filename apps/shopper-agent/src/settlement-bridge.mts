@@ -127,7 +127,7 @@ export type FundOrderResult = {
   fees: ReturnType<typeof computeFees>;
   handoverCode: string;
   travelerId: string;
-  fundTxHash: string;
+  fundTxHash?: string;
 };
 
 async function ensureTravelers(prisma: typeof import("@manebra/db").prisma, destinationCity: string) {
@@ -296,7 +296,7 @@ export async function fundEscrowOrder(input: FundOrderInput): Promise<FundOrderR
     fees,
     handoverCode: code,
     travelerId: traveler.id,
-    fundTxHash: funded.txHash,
+    fundTxHash: funded.txHash ?? undefined,
   };
 }
 
