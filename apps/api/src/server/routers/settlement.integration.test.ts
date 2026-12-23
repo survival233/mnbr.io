@@ -23,6 +23,7 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
   let run: Record<Step, () => Promise<unknown>>;
   let disputeId: string;
   let bidId: string;
+  let refundAs: (userId: string) => Promise<unknown>;
 
   beforeAll(async () => {
     env = await setupIntegration();
@@ -30,7 +31,9 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     const ctx = { prisma: db.prisma, userId: env.shopperId };
     const bids = (await import("./bids.js")).bidsRouter.createCaller(ctx);
     const settlement = (await import("./settlement.js")).settlementRouter.createCaller(ctx);
-    const disputes = (await import("./disputes.js")).disputesRouter.createCaller(ctx);
+    const { disputesRouter } = await import("./disputes.js");
+    refundAs = (userId) =>
+      disputesRouter.createCaller({ prisma: db.prisma, userId }).resolveRefund({ bidId, disputeId, notes: "test" });
     const wallets = server.localWalletProvider(WALLET_SEED);
     shopper = (await wallets.getOrCreateWallet(env.shopperId, "shopper_agent")).address;
     traveler = (await wallets.getOrCreateWallet(env.travelerId, "traveler_agent")).address;
@@ -38,7 +41,7 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     run = {
       fund: () => settlement.fundBid({ bidId }),
       release: () => server.onReleaseScheduled(bidId),
-      refund: () => disputes.resolveRefund({ bidId, disputeId, notes: "test" }),
+      refund: () => refundAs(env.adminId),
     };
   });
   beforeEach(async () => {
@@ -137,7 +140,10 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
       expect(await recorded()).toEqual(done[step].record);
       expect(await moved(before)).toEqual(done[step].moved);
       if (step === "refund") {
-        expect((await db.prisma.dispute.findUniqueOrThrow({ where: { id: disputeId } })).status).toBe("resolved_refund");
+        expect(await db.prisma.dispute.findUniqueOrThrow({ where: { id: disputeId } })).toMatchObject({
+          status: "resolved_refund",
+          resolvedBy: env.adminId,
+        });
       }
     };
     const expectUntouched = async () => {
@@ -197,6 +203,19 @@ describe.skipIf(!integrationEnabled)("escrow settlement on postgres + anvil", ()
     await run[step]();
     expect(await recorded()).toEqual(done[step].record);
     expect(await moved(before)).toEqual(done[step].moved);
+  });
+
+  it.each(["shopperId", "travelerId"] as const)("does not let the bid's own %s refund it", async (party) => {
+    await prepare("refund");
+    const before = await balances();
+    const start = await recorded();
+    await expect(refundAs(env[party])).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await recorded()).toEqual(start);
+    expect(await moved(before)).toEqual(none);
+    expect(await db.prisma.dispute.findUniqueOrThrow({ where: { id: disputeId } })).toMatchObject({
+      status: "open",
+      resolvedBy: null,
+    });
   });
 
   it("closes the dispute on retry when only that last step failed", async () => {

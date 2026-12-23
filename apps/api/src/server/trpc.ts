@@ -27,3 +27,21 @@ export const verifiedProcedure = authedProcedure.use(async ({ ctx, next }) => {
   }
   return next({ ctx: { ...ctx, user } });
 });
+
+/**
+ * Admins are the user ids listed in ADMIN_USER_IDS (comma-separated). Unset or
+ * empty means nobody. Kept out of the database so that no app code path or row
+ * edit can grant it; read per call so tests and scripts can set it at runtime.
+ */
+function isAdmin(userId: string): boolean {
+  const ids = (process.env.ADMIN_USER_IDS ?? "").split(",").map((id) => id.trim().toLowerCase());
+  return ids.includes(userId.toLowerCase());
+}
+
+/** Allowlisted admins only, who must also be active and verified. */
+export const adminProcedure = verifiedProcedure.use(async ({ ctx, next }) => {
+  if (!isAdmin(ctx.user.id)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Admin access required." });
+  }
+  return next({ ctx });
+});

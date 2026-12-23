@@ -6,11 +6,11 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { refundEscrowForBid } from "@manebra/settlement/server";
 import { rethrowEscrowError } from "../escrow-errors.js";
-import { router, verifiedProcedure } from "../trpc.js";
+import { adminProcedure, router } from "../trpc.js";
 
 export const disputesRouter = router({
   /** ADMIN resolves a dispute as refund: full total back to shopper on-chain. */
-  resolveRefund: verifiedProcedure // swap for your admin-gated procedure
+  resolveRefund: adminProcedure
     .input(z.object({ bidId: z.string().uuid(), disputeId: z.string().uuid(), notes: z.string().max(2000) }))
     .mutation(async ({ ctx, input }) => {
       const dispute = await ctx.prisma.dispute.findUnique({ where: { id: input.disputeId } });
@@ -21,7 +21,12 @@ export const disputesRouter = router({
       await refundEscrowForBid(input.bidId).catch(rethrowEscrowError);
       await ctx.prisma.dispute.update({
         where: { id: dispute.id },
-        data: { status: "resolved_refund", resolutionNotes: input.notes, resolvedAt: new Date() },
+        data: {
+          status: "resolved_refund",
+          resolutionNotes: input.notes,
+          resolvedBy: ctx.user.id,
+          resolvedAt: new Date(),
+        },
       });
       return { resolved: "refund" as const };
     }),

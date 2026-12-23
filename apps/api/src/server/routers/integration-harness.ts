@@ -39,7 +39,7 @@ const bytecode = (name: string): Hex =>
     ),
   ).bytecode.object;
 
-/** Deploy fresh contracts, point the app's config at them, and seed one shopper, traveler, trip and item. */
+/** Deploy fresh contracts, point the app's config at them, and seed one shopper, traveler, admin, trip and item. */
 export async function setupIntegration() {
   const account = privateKeyToAccount(DEV_KEY);
   const wallet = createWalletClient({ account, chain: baseSepolia, transport: http(rpc) });
@@ -79,6 +79,8 @@ export async function setupIntegration() {
   };
   const shopperId = await user("shopper");
   const travelerId = await user("traveler");
+  const adminId = await user("shopper"); // an ordinary role: only the allowlist makes an admin
+  process.env.ADMIN_USER_IDS = adminId;
   const trip = await db.prisma.travelerTrip.create({
     data: {
       travelerId, direction: "us_to_gh", departureCity: "Newark", destinationCity: "Accra",
@@ -93,7 +95,7 @@ export async function setupIntegration() {
   });
 
   return {
-    db, server, usdc, escrow, shopperId, travelerId,
+    db, server, usdc, escrow, shopperId, travelerId, adminId,
     newBid: async () =>
       (
         await db.prisma.bid.create({

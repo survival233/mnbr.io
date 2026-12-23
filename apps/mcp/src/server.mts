@@ -4,7 +4,7 @@
  * Any MCP client (Claude Desktop, Cursor, an SDK agent…) can drive the real
  * marketplace lifecycle: seed users → create item request → match travelers →
  * place/accept bids (on-chain escrow) → gasless funding → handover → release
- * or dispute/refund. Every tool calls the REAL tRPC routers / engines — the
+ * or dispute. Every tool calls the REAL tRPC routers / engines — the
  * LLM orchestrates, the kernel computes; no model ever authors an amount.
  *
  * Run:  npm run mcp   (stdio transport)
@@ -115,6 +115,7 @@ const { appRouter } = await import("../../api/src/server/routers/_app.js");
 const { prisma } = await import("@manebra/db");
 const { onReleaseScheduled, reconcileEscrows } = await import("@manebra/settlement/server");
 const { onChainToMirror, centsToUsdc, HandoverEscrowAbi } = await import("@manebra/settlement");
+const { isFundsHeld } = await import("@manebra/shared");
 const { rankTripsForItem } = await import("@manebra/agents/matching");
 
 const caller = (userId: string) => appRouter.createCaller({ prisma, userId });
@@ -386,14 +387,18 @@ server.registerTool("release_escrow", {
   return json(await bidView(a.bidId));
 });
 
-server.registerTool("open_dispute_and_refund", {
-  description: "Open a dispute on a funded bid and resolve it as an on-chain refund: full total returns to the shopper, commission forgone.",
-  inputSchema: { bidId: z.string().uuid(), reason: z.enum(["item_not_as_described", "item_damaged", "no_show", "payment_issue", "other"]).default("item_not_as_described"), notes: z.string().default("resolved via MCP") },
+// MCP callers are not authenticated, so this only opens the dispute. Refunding needs a
+// real admin (disputes.resolveRefund); never call it from here on an admin's behalf.
+server.registerTool("open_dispute", {
+  description: "Shopper opens a dispute on a bid whose funds are in escrow. Moves no money: a platform admin must review it and issue any refund.",
+  inputSchema: { bidId: z.string().uuid(), reason: z.enum(["item_not_as_described", "item_damaged", "no_show", "payment_issue", "other"]).default("item_not_as_described") },
 }, async (a) => {
   const bid = await prisma.bid.findUniqueOrThrow({ where: { id: a.bidId }, include: { itemRequest: true } });
-  const dispute = await prisma.dispute.create({ data: { bidId: a.bidId, openedBy: bid.itemRequest.shopperId, reason: a.reason, status: "open" } });
-  await caller(bid.itemRequest.shopperId).disputes.resolveRefund({ bidId: a.bidId, disputeId: dispute.id, notes: a.notes });
-  return json(await bidView(a.bidId));
+  if (!isFundsHeld(bid.status)) return fail(`bid is ${bid.status}; only a bid with funds in escrow can be disputed here`);
+  const dispute =
+    (await prisma.dispute.findFirst({ where: { bidId: a.bidId, status: "open" } })) ??
+    (await prisma.dispute.create({ data: { bidId: a.bidId, openedBy: bid.itemRequest.shopperId, reason: a.reason, status: "open" } }));
+  return json({ disputeId: dispute.id, disputeStatus: dispute.status, next: "awaiting admin review", ...(await bidView(a.bidId)) });
 });
 
 server.registerTool("get_bid", {
