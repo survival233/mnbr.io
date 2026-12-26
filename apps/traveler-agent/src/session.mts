@@ -1,3 +1,4 @@
+import { hidePrivateLinks } from "@manebra/shared";
 import type { FlightOption } from "@manebra/flights";
 import type { DialogPendingSlot, StayMemory } from "@manebra/dialog";
 import type { EarnOffer } from "./traveler-bridge.mts";
@@ -189,7 +190,7 @@ export function resetSession(s: Session) {
 }
 
 export function appendDialogTurn(s: Session, role: "user" | "assistant", text: string): void {
-  const line = text.trim().slice(0, 400);
+  const line = hidePrivateLinks(text).trim().slice(0, 400);
   if (!line) return;
   s.turns = [...(s.turns ?? []), { role, text: line }].slice(-8);
   s.updatedAt = Date.now();

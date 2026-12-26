@@ -5,6 +5,7 @@ import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { openTextDealLink } from "@manebra/db";
 import { assets } from "./assets";
 import { createAuth } from "./auth";
 import type { SendCode } from "./email";
@@ -13,6 +14,7 @@ import { codePage, dealPage, emailPage, messagePage } from "./pages";
 import type { Chain } from "./payments/chain";
 import { createDeals, type Step } from "./payments/deals";
 import { Refused } from "./places";
+import { isTextDeal, LOST, withTextDeals } from "./text-deals";
 import { buildServer } from "./tools";
 
 export type AppOptions = {
@@ -34,8 +36,10 @@ const cookieName = (flow: string) => `mnbr_${flow}`;
 export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: AppOptions) {
   const resource = new URL("/mcp", publicUrl);
   const secure = publicUrl.protocol === "https:";
-  const deals = chains.length ? createDeals(chains, agreements) : null;
+  const deals = chains.length ? createDeals(chains, withTextDeals(agreements)) : null;
   setDealUrl(deals ? (id) => new URL(`/deal/${id}`, publicUrl).href : null);
+  const keepSession = (res: Response, session: string) =>
+    res.cookie(SESSION, session, { httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: 12 * 3600_000 });
   /** Only the browser that opened a sign-in can finish it. */
   const remember = (res: Response, flow: string, browser: string) =>
     res.cookie(cookieName(flow), browser, { httpOnly: true, sameSite: "lax", secure, path: "/signin", maxAge: 20 * 60_000 });
@@ -90,7 +94,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
     try {
       const { to, session } = await auth.finish(signIn, browser, field(req, "code"), field(req, "name"));
       res.clearCookie(cookieName(signIn.id), { path: "/signin" });
-      if (session) res.cookie(SESSION, session, { httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: 12 * 3600_000 });
+      if (session) keepSession(res, session);
       res.set("cache-control", "no-store").redirect(303, to);
     } catch (e) {
       if (!(e instanceof Refused)) throw e;
@@ -116,9 +120,17 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
       const id = String(req.params.id);
       if (!ID.test(id)) return messagePage(res, 404, "Not found", "Check the link your assistant gave you.");
       if (await auth.sessionUser(cookie(req, SESSION))) return dealPage(res);
+      if (await isTextDeal(id)) return messagePage(res, 401, "Open your private link", LOST);
       const { signIn, browser } = await auth.startWeb(`/deal/${id}`);
       remember(res, signIn.id, browser);
       emailPage(res, signIn, null);
+    });
+    // Someone who agreed a deal by text. Their private link is their sign-in, for that deal only.
+    app.get("/t/:secret", starts, async (req, res) => {
+      const found = await openTextDealLink(String(req.params.secret));
+      if (!found) return messagePage(res, 404, "This link doesn't work any more", LOST);
+      keepSession(res, await auth.startSession(found.userId));
+      res.set({ "cache-control": "no-store", "referrer-policy": "no-referrer" }).redirect(303, `/deal/${found.dealId}`);
     });
     app.get("/assets/:name", async (req, res) => {
       const file = (await assets()).get(String(req.params.name));

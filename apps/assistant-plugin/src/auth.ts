@@ -5,7 +5,7 @@
  * enter it and allow the connection → the assistant gets a token that acts only for them.
  * MNBR keeps no passwords, and stores codes and tokens only as hashes.
  */
-import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Response } from "express";
 import { prisma, type PluginSignIn } from "@manebra/db";
 import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
@@ -234,6 +234,15 @@ export function createAuth({ resource, sendCode, showStart }: SignInDeps) {
     return { signIn, browser };
   }
 
+  /** For someone who already showed who they are, by opening their own private link. */
+  async function startSession(userId: string): Promise<string> {
+    const session = secret();
+    await prisma.pluginToken.create({
+      data: { hash: hash(session), kind: "web", signInId: randomUUID(), userId, clientId: WEB, expiresAt: ago(-SESSION_TTL) },
+    });
+    return session;
+  }
+
   async function sessionUser(session: string | undefined): Promise<string | null> {
     if (!session) return null;
     const row = await prisma.pluginToken.findUnique({ where: { hash: hash(session) } });
@@ -248,7 +257,7 @@ export function createAuth({ resource, sendCode, showStart }: SignInDeps) {
     return withParams(signIn.redirectUri, { error: "access_denied", state: signIn.state });
   }
 
-  return { provider, current, emailCode, finish, deny, startWeb, sessionUser, endSession };
+  return { provider, current, emailCode, finish, deny, startWeb, startSession, sessionUser, endSession };
 }
 
 function withParams(uri: string, params: Record<string, string | null>): string {

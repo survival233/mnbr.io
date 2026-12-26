@@ -118,6 +118,8 @@ function el(tag: string, props: Record<string, unknown> = {}, ...children: (Node
 
 const list = (names: string[]) => new Intl.ListFormat("en").format(names);
 const mine = (v: View) => v.choices.filter((c) => v.myNetworks.includes(c.key)).map((c) => c.name);
+/** In deals agreed by text the other person is "your shopper", which can start a sentence. */
+const sentences = (t: string) => t.replace(/(^|[.?!] )(your )/g, (_, before) => `${before}Your `);
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
 
 function explain(v: View): [string, string] {
@@ -202,7 +204,7 @@ function say(text: string) {
 function render() {
   if (!view) return;
   const v = view;
-  const [title, detail] = explain(v);
+  const [title, detail] = explain(v).map(sentences) as [string, string];
   const row = (k: string, val: string, cls = "") => [el("dt", { className: cls }, k), el("dd", { className: cls }, val)];
   const button = (text: string, onclick: () => void, className = "") => el("button", { type: "button", disabled: Boolean(busy), onclick, className }, text);
   const picker = choosing || (!v.wallet && v.canChangeWallet);
@@ -219,7 +221,7 @@ function render() {
   root.replaceChildren(...([
     el("span", { className: "test" }, "Test money only"),
     el("h1", {}, v.item),
-    el("p", {}, v.role === "buyer" ? `${v.other} brings it to you.` : `You bring it to ${v.other}.`),
+    el("p", {}, sentences(v.role === "buyer" ? `${v.other} brings it to you.` : `You bring it to ${v.other}.`)),
     el("div", { className: "now" }, el("strong", {}, title), el("p", {}, detail)),
     !v.reachable && el("p", { role: "status" }, `${n?.name ?? "The network"} can't be reached right now, so this may be out of date. Money in the lockbox is safe.`),
     n && v.walletSetup === "fee" && !picker && el("div", { className: "now", role: "note" },
@@ -243,7 +245,7 @@ function render() {
       : steps.map((s, i) =>
           button(LABEL[s](v), () => {
             const sure = SURE[s]?.(v);
-            if (!sure || confirm(sure)) void run(() => approve(s));
+            if (!sure || confirm(sentences(sure))) void run(() => approve(s));
           }, i > 0 || s === "cancel" || s === "report" ? "second" : ""))),
     choosing && Boolean(v.wallet) && button("Back", () => { choosing = false; ticked = null; problem = ""; render(); }, "plain"),
     el("h2", {}, "The deal"),

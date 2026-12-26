@@ -6,7 +6,7 @@ import { suggestedTravelerFeeCents, computeFees } from "@manebra/shared";
 import { cityFromAirport, type FlightBooking } from "@manebra/flights";
 import { normalizeCity } from "@manebra/calendar";
 import { hubCity, sameMetro } from "@manebra/geo";
-import { upsertLiveTrip, listFundedOffers, updateOffer, getOffer } from "@manebra/db";
+import { upsertLiveTrip, listFundedOffers, updateOffer, getOffer, isTextDealOffer } from "@manebra/db";
 
 export type EarnOffer = {
   proposalId: string;
@@ -90,7 +90,7 @@ export async function persistBookedTrip(args: {
 
   try {
     const open = (await listFundedOffers()).filter(
-      (o) => o.destinationCity && sameMetro(o.destinationCity, destCity),
+      (o) => !isTextDealOffer(o) && o.destinationCity && sameMetro(o.destinationCity, destCity),
     );
     return {
       tripId: null,

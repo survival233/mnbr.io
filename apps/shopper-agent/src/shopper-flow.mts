@@ -1,4 +1,4 @@
-import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, storedHandoverCode } from "@manebra/shared";
+import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, hidePrivateLinks, storedHandoverCode } from "@manebra/shared";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { normalizeCity } from "@manebra/calendar";
 import { estimateLandedCost } from "@manebra/compliance";
@@ -72,6 +72,7 @@ import {
 import * as linq from "./linq-client.mts";
 import * as relay from "./relay-client.mts";
 import { extractHttpUrl, listingFromProductUrl } from "./product-url.mts";
+import { onPageOrderText, pagePayEnabled, retryPageOrder, startPageOrder, syncPageOrders } from "./page-pay.mts";
 import { onPaidOrderText, syncPaidOrders } from "./paid-orders.mts";
 import { onUsdcText, orderLimitCents, startUsdcOrder, syncUsdcOrder, usdcPayEnabled, type Quote } from "./usdc-pay.mts";
 import { demoLocalChain, fundLocalEscrow, settleLocalEscrow } from "@manebra/settlement/server/local-escrow";
@@ -222,7 +223,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
     if (lastErr) throw lastErr;
     void relay.stopTyping(s.chatId);
     markSessionDirty();
-    console.log(`[shopper-agent] → relay ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+    console.log(`[shopper-agent] → relay ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
     return;
   }
 
@@ -235,7 +236,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
   const out = await linq.sendText({ toPhone: s.phone, chatId: s.chatId, text });
   s.chatId = out.chatId;
   markSessionDirty();
-  console.log(`[shopper-agent] → ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+  console.log(`[shopper-agent] → ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
 }
 
 async function replyParts(
@@ -853,6 +854,11 @@ async function runMatching(s: Session): Promise<string> {
   return "";
 }
 
+/** Paid from the shopper’s USDC into escrow, one way or the other. */
+const escrowPay = () => usdcPayEnabled() || pagePayEnabled();
+/** Waiting for that payment. */
+const escrowOrder = (s: Session) => s.usdcOrder ?? (pagePayEnabled() ? s.pageOrder : undefined);
+
 function persistRecapTotal(s: Session): {
   title: string;
   merchant: string;
@@ -887,7 +893,7 @@ function persistRecapTotal(s: Session): {
   });
   const dutyCents = landed.estimatedDutyCents;
   // The escrow also takes the platform's commission, so the quote has to include it.
-  const serviceFeeCents = usdcPayEnabled() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
+  const serviceFeeCents = escrowPay() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
   const totalCents = landed.totalCents + serviceFeeCents;
   s.totalCents = totalCents;
   if (!s.cart) s.cart = { listingId: item.listingId, qty };
@@ -964,7 +970,7 @@ async function presentQuoteAndWait(s: Session): Promise<void> {
   rememberItem(stayOf(s), s.selected?.productTitle ?? s.searchQuery ?? "");
   if (s.totalCents) rememberQuote(stayOf(s), s.totalCents);
   await say(s, quote);
-  if (usdcPayEnabled() && s.totalCents! > orderLimitCents()) {
+  if (escrowPay() && s.totalCents! > orderLimitCents()) {
     resetSession(s);
     s.step = "await_product";
     persistSessionsNow();
@@ -1761,6 +1767,11 @@ async function tryRematchWaiting(s: Session): Promise<void> {
  * payment the escrow funds and finalizeFundedWithTraveler issues the handover.
  */
 async function onTravelerAgreed(s: Session, travelerName: string): Promise<void> {
+  if (pagePayEnabled()) {
+    rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
+    await startPageOrder(s, travelerName, usdcQuote(s), usdcIo);
+    return;
+  }
   if (usdcPayEnabled()) {
     rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
     await startUsdcOrder(s, travelerName, usdcQuote(s), usdcIo);
@@ -1910,6 +1921,7 @@ async function sendFreshWalletLink(
 }
 
 async function continuePayHandoff(s: Session, text: string): Promise<void> {
+  if (s.pageOrder) return void (await onPageOrderText(s, "", usdcIo));
   if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!agentcardConfigured() && !demoLocalChain()) {
     await reply(s, PAYMENT_UNCONFIGURED);
@@ -2001,6 +2013,7 @@ async function startFundingAfterAccept(s: Session, recapTotalCents: number): Pro
 }
 
 async function confirmRecapPay(s: Session): Promise<void> {
+  if (s.pageOrder) return void (await onPageOrderText(s, "", usdcIo));
   if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!s.selected) return;
   const hash = shownRecapHash(s);
@@ -2132,12 +2145,24 @@ export function syncPaidOnce(): Promise<void> {
   return paidSync;
 }
 
+let nextPageSyncAt = 0;
+function syncPagesOnce(): Promise<void> {
+  if (Date.now() < nextPageSyncAt) return Promise.resolve();
+  nextPageSyncAt = Date.now() + 5_000;
+  return syncPageOrders(usdcIo);
+}
+
 /** When Traveler accepts/declines, ping waiting Shopper (same process as Relay long-poll). */
 export async function syncWaitingShoppers(): Promise<void> {
   if (usdcPayEnabled() && process.env.DATABASE_URL) {
     void syncPaidOnce().catch((e: any) => console.warn(`[shopper-agent] paid orders: ${e?.message ?? e}`));
   }
+  if (pagePayEnabled()) void syncPagesOnce().catch((e: any) => console.warn(`[shopper-agent] page orders: ${e?.message ?? e}`));
   for (const s of allSessions()) {
+    if (s.pageOrder) {
+      await retryPageOrder(s, () => usdcQuote(s), usdcIo).catch((e: any) => console.warn(`[shopper-agent] page order: ${e?.message ?? e}`));
+      continue;
+    }
     if (s.usdcOrder) {
       await syncUsdcOrder(s, () => usdcQuote(s), usdcIo).catch((e: any) => {
         console.warn(`[shopper-agent] usdc sync: ${e?.message ?? e}`);
@@ -2406,6 +2431,7 @@ async function handleInboundInner(
 ): Promise<void> {
   const hasImages = imageUrls.length > 0;
 
+  if (pagePayEnabled() && (await onPageOrderText(s, text, usdcIo))) return;
   if (s.usdcOrder) {
     await onUsdcText(s, text, () => usdcQuote(s), usdcIo);
     return;
@@ -2506,7 +2532,7 @@ async function handleInboundInner(
     if (s.step === "await_traveler_decision") {
       await syncWaitingShoppers();
       // This text was sent before the price was shown, so it cannot mean "pay".
-      if (s.usdcOrder) return;
+      if (escrowOrder(s)) return;
     }
     if (s.step === "await_extend") {
       const named =
@@ -2594,7 +2620,7 @@ async function handleInboundInner(
   }
 
   // A traveler agreed while this text was being read; the price is on its way.
-  if (s.usdcOrder) return;
+  if (escrowOrder(s)) return;
 
   // NEW only — search / cognition-as-new-item lives below this line.
   await abandonOpenRequest(s);
@@ -2908,7 +2934,7 @@ async function handleInboundInner(
     }
     case "await_traveler_decision": {
       await syncWaitingShoppers();
-      if (s.usdcOrder) return;
+      if (escrowOrder(s)) return;
       const afterWait = s.step as string;
       if (afterWait === "await_pay_confirm") {
         await continuePayHandoff(s, text);

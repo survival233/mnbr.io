@@ -46,6 +46,11 @@ export {
   DISPUTE_NOTES,
 } from "./deliveries";
 export type { ChatOrder, OrderStage, Party, CodeOutcome } from "./deliveries";
+export {
+  createTextDeal, cancelTextDeal, textDealLink, openTextDealLink, isTextDealOffer, listTextDeals, notifyTextDeals, newsFor, dropUnpaid,
+  TextDealRefused, UNPAID, TEXT_DEAL_LIMIT_CENTS, PAY_WITHIN, dealPageUrl,
+} from "./text-deals";
+export type { TextDealInput, TextDealNews, TextDealNow } from "./text-deals";
 export { rememberWebhookEvent } from "./webhook-events";
 export { kvConfigured, kvLoad, kvPut, kvPutMany, kvDelete } from "./agent-kv";
 export {

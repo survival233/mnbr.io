@@ -37,16 +37,23 @@ export async function rememberTravelerChat(s: Session): Promise<void> {
   if (kvConfigured() && s.chatId) await kvPut(CHATS, sessionKey(s.phone), { phone: s.phone, chatId: s.chatId, channel: s.channel });
 }
 
-export async function syncDeliveries(say: Say): Promise<void> {
-  if (!kvConfigured()) return;
+/** Looks up where to text a traveler, reading the saved chats at most once. */
+export function travelerChats(): (key: string) => Promise<Session | undefined> {
   let chats: Awaited<ReturnType<typeof kvLoad>> | undefined;
-  await notifyChatOrders("traveler", async (o, kind) => {
-    const key = sessionKey(o.travelerId);
+  return async (key) => {
     chats ??= await kvLoad(CHATS);
     const chat = chats.find((c) => c.key === key)?.value as { phone: string; chatId: string; channel: Channel } | undefined;
-    const s = chat
+    return chat
       ? getOrCreateSession(chat.phone, chat.chatId, { channel: chat.channel })
       : allSessions().find((x) => x.chatId && sessionKey(x.phone) === key);
+  };
+}
+
+export async function syncDeliveries(say: Say): Promise<void> {
+  if (!kvConfigured()) return;
+  const find = travelerChats();
+  await notifyChatOrders("traveler", async (o, kind) => {
+    const s = await find(sessionKey(o.travelerId));
     if (!s) return false;
     if (kind === "decided") await say(s, `We looked into the problem with ${o.item} and decided in your favour.`);
     // The other stages follow the traveler's own text and were answered then.

@@ -84,6 +84,19 @@ networks only, and the server refuses any other, so real money can't be turned o
 Payments are kept in [src/payments](src/payments), which knows only the agreed terms and nothing
 about trips or requests.
 
+## Deals agreed by text
+
+People who use MNBR's text agents instead of an assistant pay on the same deal page. Set
+`DEAL_PAGE_URL` to this service's address on both agents, with the same `DATABASE_URL` as here
+and every migration applied. Without it the agents don't offer this.
+
+- When a traveler agrees, each person is texted their own private link. It opens that one deal,
+  for that one person, for 7 days or until they get a newer one by texting DEAL.
+- Whoever holds a link can act for its owner on the page, though not in their wallet. So only the
+  link's hash is stored, and links are blanked out of the agents' logs and chat history.
+- A deal nobody pays within a day is called off, and either person can text CANCEL before that.
+  After payment only the lockbox's own steps can end it.
+
 ## Test it
 
     TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/scratch npm test -w @manebra/assistant-plugin

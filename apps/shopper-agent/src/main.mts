@@ -99,6 +99,8 @@ const {
   resolveImagesForVision,
   verifyRelayWebhookSignature,
 } = await import("./relay-client.mts");
+const { pagePayEnabled } = await import("./page-pay.mts");
+pagePayEnabled(); // a bad DEAL_PAGE_URL should show up now
 const { initUsdcPay, restoreUsdcOrders, usdcPayEnabled } = await import("./usdc-pay.mts");
 if (usdcPayEnabled()) await initUsdcPay();
 const { handleInbound, syncWaitingShoppers, completeAgentCardPayment, attachWebhookCardToWaitingShoppers } = await import("./shopper-flow.mts");
@@ -306,7 +308,7 @@ dispatch = async (req, res) => {
       inboundCount,
       relay: relayConfigured() ? "configured" : "off",
       relayDiag: relayDiag(),
-      payments: usdcPayEnabled() ? "usdc-testnet" : "card",
+      payments: pagePayEnabled() ? "wallet-page" : usdcPayEnabled() ? "usdc-testnet" : "card",
       agentcard: agentcardConfigured() ? "configured" : "off",
       agentcardOauth: agentcardConfigured() || oauthConfigured() ? "configured" : "off",
       vision: process.env.OPENAI_API_KEY ? "openai" : "off",

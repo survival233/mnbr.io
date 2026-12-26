@@ -1,9 +1,8 @@
 /** What the marketplace may ask about a payment. It never reads or writes the payment itself. */
-import { prisma, type Prisma } from "@manebra/db";
+import { prisma } from "@manebra/db";
 import { networkFor } from "./networks";
 
-/** Nobody has paid yet, so the deal can still change or be called off. */
-export const UNPAID = ["wallets", "traveler", "buyer"];
+export { dropUnpaid, UNPAID } from "@manebra/db";
 
 export type Payment = { state: string; network: string | null };
 
@@ -32,10 +31,4 @@ export const describePayment = (p?: Payment) => ({
 export async function paymentsFor(offerIds: string[]): Promise<Map<string, Payment>> {
   const rows = await prisma.pluginDeal.findMany({ where: { offerId: { in: offerIds } }, select: { offerId: true, state: true, network: true } });
   return new Map(rows.map((r) => [r.offerId, r]));
-}
-
-/** Drop a payment nobody has started, so its deal can be called off. False: too late, money is involved. */
-export async function dropUnpaid(tx: Prisma.TransactionClient, offerId: string): Promise<boolean> {
-  await tx.pluginDeal.deleteMany({ where: { offerId, state: { in: UNPAID } } });
-  return (await tx.pluginDeal.count({ where: { offerId } })) === 0;
 }

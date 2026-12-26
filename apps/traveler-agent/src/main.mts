@@ -147,6 +147,8 @@ const { resilientCalendarStore } = await import("./calendar-store.mts");
 setCalendarStore(resilientCalendarStore());
 const { handleAgentCardWebhook, isAgentCardRequest } = await import("@manebra/webhooks/agentcard");
 const { agentcardConfigured, mintPlatformToken } = await import("@repo/agentcard");
+const { dealPageUrl } = await import("@manebra/db");
+dealPageUrl(); // a bad DEAL_PAGE_URL should show up now
 const { commerceEnabled, commerceConfigured, commerceClient, startCommerceListener } = await import(
   "@repo/agentcard/commerce"
 );
