@@ -2,15 +2,11 @@
  * The deal page: shows the terms, connects a wallet the person already has, and asks it to
  * approve. Keys never reach this page; the wallet shows its own confirmation.
  */
+import type { DealView, Step } from "../src/payments/deals";
+
 type Provider = { request(a: { method: string; params?: unknown[] }): Promise<any> };
 type Wallet = { name: string; icon?: string; get: () => Promise<Provider> };
-type Step = "accept" | "pay" | "confirm" | "report" | "claim" | "cancel";
-type View = {
-  role: "buyer" | "traveler"; other: string; state: string; item: string; link: string | null; from: string; to: string; departs: string; deliverBy: string;
-  itemPrice: string; travelerFee: string; mnbrFee: string; total: string; travelerReceives: string;
-  wallet: string | null; canChangeWallet: boolean; otherConnected: boolean; short: string | null; deadline: string | null; steps: Step[]; setupEth: boolean;
-  agreement: string | null; dealId: string | null; lockbox: string; explorer: string; network: string; chainId: number;
-};
+type View = DealView;
 
 const root = document.getElementById("deal")!;
 const api = `/api${location.pathname}`;
@@ -18,6 +14,8 @@ let view: View;
 let busy = "";
 let problem = "";
 let choosing = false;
+/** Networks ticked but not saved yet. */
+let ticked: Set<string> | null = null;
 /** The wallet picked on this page load. */
 let provider: Provider | null = null;
 
@@ -38,7 +36,7 @@ wallets.set("coinbase", {
   name: "Coinbase Wallet",
   get: async () => {
     const { createBaseAccountSDK } = await loadKit();
-    return createBaseAccountSDK({ appName: "MNBR", appChainIds: [view.chainId], preference: { telemetry: false } }).getProvider() as Provider;
+    return createBaseAccountSDK({ appName: "MNBR", appChainIds: chainIds(), preference: { telemetry: false } }).getProvider() as Provider;
   },
 });
 // Wallets installed in this browser announce themselves (EIP-6963).
@@ -51,19 +49,25 @@ window.addEventListener("eip6963:announceProvider", (e) => {
 });
 window.dispatchEvent(new Event("eip6963:requestProvider"));
 
+/** Every network on offer, with this deal's own first. */
+const chainIds = () => [...new Set([...(view.network ? [view.network.chainId] : []), ...view.choices.map((c) => c.chainId)])];
+/** Base unless they said otherwise. */
+const ticks = () => (ticked ??= new Set(view.myNetworks.length ? view.myNetworks : view.choices.slice(0, 1).map((c) => c.key)));
+
 const same = (a?: string | null, b?: string | null) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 async function useNetwork(p: Provider) {
-  const chainId = `0x${view.chainId.toString(16)}`;
-  if (Number(await p.request({ method: "eth_chainId" })) === view.chainId) return;
+  const n = view.network!;
+  const chainId = `0x${n.chainId.toString(16)}`;
+  if (Number(await p.request({ method: "eth_chainId" })) === n.chainId) return;
   try {
     await p.request({ method: "wallet_switchEthereumChain", params: [{ chainId }] });
   } catch (e: any) {
     if (e?.code === 4001) throw e;
     await p.request({
       method: "wallet_addEthereumChain",
-      params: [{ chainId, chainName: "Base Sepolia", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: ["https://sepolia.base.org"], blockExplorerUrls: [view.explorer] }],
+      params: [{ chainId, chainName: n.fullName, nativeCurrency: n.coin, rpcUrls: [n.rpc], blockExplorerUrls: [n.explorer] }],
     });
   }
 }
@@ -74,9 +78,15 @@ async function connect(w: Wallet) {
   const [address] = (await p.request({ method: "eth_requestAccounts" })) as string[];
   if (!address) throw new Error("That wallet didn't share an address.");
   provider = p;
-  if (same(address, view.wallet)) return;
+  if (!view.canChangeWallet && same(address, view.wallet)) return;
   if (!view.canChangeWallet) throw new Error(`This deal uses ${short(view.wallet!)}. Switch to that account in your wallet, then try again.`);
-  await call("/wallet", { address });
+  await save(address);
+}
+
+async function save(address: string) {
+  if (!ticks().size) throw new Error("Tick at least one network.");
+  await call("/wallet", { address, networks: [...ticks()] });
+  ticked = null;
 }
 
 async function approve(step: Step) {
@@ -92,7 +102,7 @@ async function approve(step: Step) {
     throw new Error("The deal was updated. Check it, then try again.");
   }
   await useNetwork(provider!);
-  say("Check the request in your wallet… If it asks you to add ETH, close it and don't buy any. This page shows how to get it free.");
+  say("Check the request in your wallet… If it asks you to add " + view.network!.faucet.coin + ", close it and don't buy any. This page shows how to get it free.");
   const signature = await provider!.request({ method: "eth_signTypedData_v4", params: [ask.wallet, ask.typedData] });
   say(step === "accept" ? "Saving your approval…" : "Sending it to the lockbox. This can take a minute…");
   await call("/submit", { step, dealId: ask.dealId, until: ask.until, signature });
@@ -106,6 +116,8 @@ function el(tag: string, props: Record<string, unknown> = {}, ...children: (Node
   return n;
 }
 
+const list = (names: string[]) => new Intl.ListFormat("en").format(names);
+const mine = (v: View) => v.choices.filter((c) => v.myNetworks.includes(c.key)).map((c) => c.name);
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
 
 function explain(v: View): [string, string] {
@@ -113,18 +125,21 @@ function explain(v: View): [string, string] {
   const other = v.other;
   switch (v.state) {
     case "wallets":
+      if (v.noSharedNetwork) return ["You don't share a network yet", `You can use ${list(mine(v))}. ${other} can use ${list(v.theirNetworks)}. One of you needs to add a network the other has. MNBR doesn't move USDC between networks.`];
       return v.wallet
         ? [`Waiting for ${other}`, `Your wallet is connected. ${other} needs to connect theirs.`]
         : ["Connect your wallet", buyer ? "Use a wallet you already have. You'll pay from it, and any refund goes back to it." : "Use a wallet you already have. You'll be paid into it."];
     case "traveler":
       return buyer ? [`Waiting for ${other}`, `${other} needs to approve the deal. Then you can pay.`]
-        : ["Approve this deal", "Your wallet will ask you to sign. It costs nothing and moves no money."];
+        : ["Approve this deal", `You'll be paid on ${v.network!.fullName}. Your wallet will ask you to sign. Signing moves no money.`];
     case "buyer":
       if (!buyer) return [`Waiting for ${other}`, `${other} needs to pay. Don't buy the item yet.`];
-      return v.short ? [`Add ${v.short} in test USDC`, "Send it to your wallet on Base Sepolia, then reload this page. It's free from faucet.circle.com. Never send real money."]
-        : ["Pay into the lockbox", `Your wallet will ask you to sign a payment of ${v.total}. The money stays locked until the item is delivered.`];
+      return v.short ? [`Add ${v.short} in test USDC`, `Send it to your wallet on ${v.network!.fullName}, then reload this page. USDC on another network doesn't count. It's free from faucet.circle.com. Never send real money.`]
+        : ["Pay into the lockbox", `Your wallet will ask you to sign a payment of ${v.total} on ${v.network!.fullName}. The money stays locked until the item is delivered.`];
     case "sending":
       return ["Payment on its way", buyer ? "This usually takes a few seconds. Don't pay again." : "Don't buy the item yet."];
+    case "securing":
+      return ["Payment received, not final yet", `${v.network!.name} needs ${v.network!.finalAfter} before a payment can't be undone. ${buyer ? "You don't need to do anything." : "Don't buy the item yet."}`];
     case "funded":
       return buyer ? ["Your money is locked", `Confirm only after you have the item. If ${other} never says it was delivered, you're refunded after ${when(v.deadline)}.`]
         : ["The money is locked. You can buy the item", `From ${v.deliverBy} you can say it was delivered, until ${when(v.deadline)}. After that ${other} is refunded.`];
@@ -136,6 +151,10 @@ function explain(v: View): [string, string] {
         : [`${other} confirmed delivery`, `You're paid after ${when(v.deadline)} unless ${other} reports a problem.`];
     case "disputed":
       return ["The arbitrator is deciding", `They have until ${when(v.deadline)}. In this test, MNBR's own test key is the arbitrator.`];
+    case "paying":
+      return [buyer ? `${other}'s payment was sent` : "Your payment was sent", `${v.network!.name} needs ${v.network!.finalAfter} to make it final.`];
+    case "refunding":
+      return [buyer ? "Your refund was sent" : `${other}'s refund was sent`, `${v.network!.name} needs ${v.network!.finalAfter} to make it final.`];
     case "paid":
       return ["Finished", buyer ? `${other} was paid.` : `${v.travelerReceives} was sent to your wallet.`];
     case "refunded":
@@ -155,9 +174,9 @@ const SURE: Partial<Record<Step, (v: View) => string>> = {
   report: () => "Report a problem? The arbitrator will decide who gets the money. You can't undo this.",
 };
 
-const freeEth = (v: View) => [
-  el("p", {}, "Get it free: open ", el("a", { href: "https://portal.cdp.coinbase.com/onchain-tools/faucet", target: "_blank", rel: "noopener noreferrer" }, "Coinbase's faucet"),
-    ", choose Base Sepolia and ETH, and paste your wallet address:"),
+const freeCoins = (v: View) => [
+  el("p", {}, "Get it free: open ", el("a", { href: v.network!.faucet.url, target: "_blank", rel: "noopener noreferrer" }, v.network!.faucet.name),
+    `, choose ${v.network!.faucet.choose}, and paste your wallet address:`),
   el("p", {}, el("code", {}, v.wallet ?? "")),
 ];
 
@@ -188,6 +207,13 @@ function render() {
   const button = (text: string, onclick: () => void, className = "") => el("button", { type: "button", disabled: Boolean(busy), onclick, className }, text);
   const picker = choosing || (!v.wallet && v.canChangeWallet);
   if (picker) loadKit().catch(() => {});
+  const n = v.network;
+  const networks = () => el("fieldset", {},
+    el("legend", {}, "Which networks can you use?"),
+    el("p", {}, "Tick every one where you can use USDC. The deal is paid on one you both ticked."),
+    ...v.choices.map((c) => el("label", {},
+      el("input", { type: "checkbox", checked: ticks().has(c.key), disabled: Boolean(busy), onchange: (e: Event) => void ((e.target as HTMLInputElement).checked ? ticks().add(c.key) : ticks().delete(c.key)) }),
+      ` ${c.name} `, el("small", {}, `(${c.fullName})`))));
   const steps = v.steps.filter((s) => !(s === "pay" && v.short));
 
   root.replaceChildren(...([
@@ -195,12 +221,18 @@ function render() {
     el("h1", {}, v.item),
     el("p", {}, v.role === "buyer" ? `${v.other} brings it to you.` : `You bring it to ${v.other}.`),
     el("div", { className: "now" }, el("strong", {}, title), el("p", {}, detail)),
-    v.setupEth && !picker && el("div", { className: "now", role: "note" },
-      el("strong", {}, "Your wallet needs a little test ETH first"),
-      el("p", {}, `Coinbase sets up your wallet on ${v.network} once, and charges it a tiny fee. Without test ETH it will ask you to top up. Don't buy ETH.`),
-      ...freeEth(v)),
+    !v.reachable && el("p", { role: "status" }, `${n?.name ?? "The network"} can't be reached right now, so this may be out of date. Money in the lockbox is safe.`),
+    n && v.walletSetup === "fee" && !picker && el("div", { className: "now", role: "note" },
+      el("strong", {}, `Your wallet needs a little test ${n.faucet.coin} first`),
+      el("p", {}, `Coinbase sets up your wallet on ${n.fullName} once, and charges it a tiny fee. Without test ${n.faucet.coin} it will ask you to top up. Don't buy any.`),
+      ...freeCoins(v)),
+    n && v.walletSetup === "unsupported" && !picker && el("div", { className: "now", role: "note" },
+      el("strong", {}, `Your wallet may not work on ${n.fullName}`),
+      el("p", {}, "Coinbase may not be able to set up this kind of wallet there. If it refuses, use a different wallet or network. No money will move.")),
     problem && el("p", { className: "bad", role: "alert" }, problem),
     busy && el("p", { role: "status" }, busy),
+    picker && v.canChangeWallet && networks(),
+    choosing && v.canChangeWallet && Boolean(v.wallet) && button("Save networks", () => void run(() => save(v.wallet!))),
     ...(picker
       ? [...wallets.values()].map((w) => {
           const b = button("", () => void run(() => connect(w)), "wallet");
@@ -213,22 +245,25 @@ function render() {
             const sure = SURE[s]?.(v);
             if (!sure || confirm(sure)) void run(() => approve(s));
           }, i > 0 || s === "cancel" || s === "report" ? "second" : ""))),
-    choosing && Boolean(v.wallet) && button("Back", () => { choosing = false; problem = ""; render(); }, "plain"),
+    choosing && Boolean(v.wallet) && button("Back", () => { choosing = false; ticked = null; problem = ""; render(); }, "plain"),
     el("h2", {}, "The deal"),
+    n && el("dl", {}, ...row("Network", `${n.fullName} (test)`)),
+    n && el("p", {}, `The payment, the payout and any refund all happen on ${n.name}.`),
     el("dl", {},
       ...row("Item price", v.itemPrice), ...row("Traveler's fee", v.travelerFee), ...row("MNBR fee", v.mnbrFee), ...row("Shopper pays", v.total, "total"),
       ...(v.role === "traveler" ? row("You receive", v.travelerReceives) : [])),
     el("dl", {}, ...row("Trip", `${v.from} to ${v.to}`), ...row("Leaves", v.departs), ...row("Deliver by", v.deliverBy)),
     v.link && el("p", {}, el("a", { href: v.link, target: "_blank", rel: "noopener noreferrer" }, "See the product")),
     v.wallet && el("p", {}, "Your wallet: ", el("code", {}, v.wallet)),
-    v.wallet && v.canChangeWallet && !choosing && button("Use a different wallet", () => { choosing = true; problem = ""; render(); }, "plain"),
-    !v.setupEth && v.steps.length > 0 && el("details", {},
-      el("summary", {}, "Asked for ETH?"),
-      el("p", {}, `Some Coinbase wallets pay a tiny fee once to be set up on ${v.network}. It goes to the network, not to MNBR or ${v.other}. Don't buy ETH for this test.`),
-      ...freeEth(v)),
-    v.agreement && el("details", {},
+    v.wallet && v.canChangeWallet && !choosing && button("Change my wallet or networks", () => { choosing = true; problem = ""; render(); }, "plain"),
+    n && !v.walletSetup && v.steps.length > 0 && el("details", {},
+      el("summary", {}, `Asked for ${n.faucet.coin}?`),
+      el("p", {}, `Some wallets pay a tiny fee once to be set up on ${n.fullName}. It goes to the network, not to MNBR or ${v.other}. Don't buy any for this test.`),
+      ...freeCoins(v)),
+    n && v.lastTx && el("p", {}, el("a", { href: `${n.explorer}/tx/${v.lastTx}`, target: "_blank", rel: "noopener noreferrer" }, `See the latest step on ${n.explorerName}`)),
+    n && v.agreement && el("details", {},
       el("summary", {}, "Full agreement"), el("pre", {}, v.agreement),
-      el("p", {}, `Lockbox on ${v.network}: `, el("a", { href: `${v.explorer}/address/${v.lockbox}`, target: "_blank", rel: "noopener noreferrer" }, el("code", {}, v.lockbox))),
+      el("p", {}, `Lockbox on ${n.fullName}: `, el("a", { href: `${n.explorer}/address/${v.lockbox}`, target: "_blank", rel: "noopener noreferrer" }, el("code", {}, v.lockbox ?? ""))),
       el("p", {}, "Deal id: ", el("code", {}, v.dealId ?? ""))),
     button("Sign out", () => void fetch("/signout", { method: "POST" }).then(() => location.reload()), "plain"),
   ].filter(Boolean) as Node[]));

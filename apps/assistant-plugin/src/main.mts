@@ -1,8 +1,9 @@
 /** Start the plug-in: `npm run assistant-plugin`. See ../README.md. */
 import { createApp } from "./app";
 import { isLoopback } from "./auth";
-import { connectChain, type Chain } from "./chain";
 import { printCode, resendCode } from "./email";
+import { createChain, WrongSettings, type Chain } from "./payments/chain";
+import { NETWORKS } from "./payments/networks";
 import { getAddress, type Hex } from "viem";
 
 const { DATABASE_URL, RESEND_API_KEY, PLUGIN_EMAIL_FROM } = process.env;
@@ -20,29 +21,45 @@ const canEmail = Boolean(RESEND_API_KEY && PLUGIN_EMAIL_FROM);
 // Printed codes would let anyone who can read the logs sign in as anyone.
 if (!local && !canEmail) stop("set RESEND_API_KEY and PLUGIN_EMAIL_FROM before putting this online");
 
-const { PLUGIN_RPC_URL: rpcUrl, PLUGIN_LOCKBOX: lockbox, PLUGIN_TREASURY: treasury, PLUGIN_ARBITRATOR: arbitrator, PLUGIN_RELAYER_KEY: relayerKey } = process.env;
-const payment = [rpcUrl, lockbox, treasury, arbitrator, relayerKey];
-if (payment.some(Boolean) && !payment.every(Boolean)) stop("set all of PLUGIN_RPC_URL, PLUGIN_LOCKBOX, PLUGIN_TREASURY, PLUGIN_ARBITRATOR and PLUGIN_RELAYER_KEY, or none");
-const chain: Chain | undefined = payment.every(Boolean)
-  ? await connectChain({ rpcUrl: rpcUrl!, lockbox: getAddress(lockbox!), treasury: getAddress(treasury!), arbitrator: getAddress(arbitrator!), relayerKey: relayerKey as Hex })
-      // The message could repeat a setting, and one of them is a key.
-      .catch((e) => stop(`payments could not start: ${String(e?.message ?? e).split("\n")[0]!.replaceAll(relayerKey!, "(key)")}`))
-  : undefined;
+/** Payments: people and keys shared by every network, then a connection and a lockbox for each. */
+const env = (name: string) => process.env[name]?.trim() || undefined;
+const chains: Chain[] = [];
+const people = ["PLUGIN_TREASURY", "PLUGIN_ARBITRATOR", "PLUGIN_RELAYER_KEY"];
+for (const { key, fullName } of NETWORKS) {
+  const names = [`PLUGIN_${key.toUpperCase()}_RPC_URL`, `PLUGIN_${key.toUpperCase()}_LOCKBOX`];
+  if (!names.some(env)) continue;
+  const missing = [...names, ...people].filter((n) => !env(n));
+  if (missing.length) stop(`to take payments on ${fullName}, also set ${missing.join(" and ")}`);
+  const [rpcUrl, lockbox, treasury, arbitrator, relayerKey] = [...names, ...people].map((n) => env(n)!) as [string, string, string, string, string];
+  // An error could repeat a setting, and one of them is a key.
+  const safe = (e: unknown) => String(e instanceof Error ? e.message : e).split("\n")[0]!.replaceAll(relayerKey, "(key)");
+  try {
+    const chain = createChain({ network: key, rpcUrl, lockbox: getAddress(lockbox), treasury: getAddress(treasury), arbitrator: getAddress(arbitrator), relayerKey: relayerKey as Hex });
+    await chain.ready().catch((e) => {
+      if (e instanceof WrongSettings) throw e;
+      // Only this network is affected, and it is tried again whenever someone needs it.
+      console.error(`[mnbr-plugin] ${fullName} can't be reached yet: ${safe(e)}`);
+    });
+    chains.push(chain);
+  } catch (e) {
+    stop(`payments could not start on ${fullName}: ${safe(e)}`);
+  }
+}
 
 const app = createApp({
   publicUrl,
-  chain,
+  chains,
   sendCode: canEmail ? resendCode(RESEND_API_KEY!, PLUGIN_EMAIL_FROM!) : printCode,
   proxies: Number(process.env.PLUGIN_PROXIES ?? 0),
 });
 // While local, only this computer can reach it.
 app.listen(port, local ? "127.0.0.1" : "0.0.0.0", (error?: Error) => {
   if (error) stop(error.message);
-  console.log(`[mnbr-plugin] payments: ${chain ? chain.networkName : "off"}`);
+  console.log(`[mnbr-plugin] payments: ${chains.map((c) => c.network.fullName).join(", ") || "off"}`);
   console.log(`[mnbr-plugin] ready: ${new URL("/mcp", publicUrl).href}`);
 });
 
-if (chain) {
+if (chains.length) {
   const tick = async () => {
     await app.settleDue().catch((e) => console.error("[mnbr-plugin] finishing deals failed:", e instanceof Error ? e.message : e));
     setTimeout(tick, 60_000);

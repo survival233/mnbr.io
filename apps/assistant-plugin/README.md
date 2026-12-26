@@ -28,19 +28,32 @@ share trips or requests with the text-message agents.
 An agreed deal has a page, `/deal/<id>`. Each person signs in there by email and connects a
 wallet they already have. MNBR never creates one or sees its keys.
 
-1. The traveler signs the deal. 2. The shopper signs a USDC payment for exactly that deal.
-3. MNBR passes both to the [lockbox](../../packages/settlement/contracts/LOCKBOX.md), which
+1. Each person ticks the networks they can use: Base, Ethereum or Avalanche. The deal gets one
+they share (Base first), named on the page and in the agreement.
+2. The traveler signs the deal. 3. The shopper signs a USDC payment for exactly that deal.
+4. MNBR passes both to the [lockbox](../../packages/settlement/contracts/LOCKBOX.md), which
 holds the money until its rules pay the traveler or refund the shopper.
 
 - People sign messages, and MNBR's relayer pays the lockbox's network fees. It has no power
   over the money.
+- The payment, payout and any refund all happen on the deal's one network. Nothing moves USDC
+  between networks: people who share none are told so. An approval works only on the network and
+  lockbox it names.
+- "The money is locked" waits until the network can't undo the payment: about 20 minutes on Base
+  and Ethereum, seconds on Avalanche. Until then the traveler is told not to buy the item.
+- Each network has its own connection, so one being down doesn't stop the others. MNBR won't
+  start a payment when that network's fees are too high, or when it couldn't also pay to finish
+  the deal. Steps in a deal that is already paid always go through.
 - Some Coinbase wallets still need a little ETH once. If the wallet is an ordinary address that
   Coinbase upgraded (EIP-7702), Coinbase upgrades it on each new network before it will sign, and
   charges that wallet about 0.000002 ETH. The page warns people whose wallet is upgraded on Base
   but not here, and explains the fee to everyone else, since not every such wallet can be spotted.
 - Changing a wallet makes a new deal, so earlier approvals stop working.
 - Works with wallets installed in the browser and with Coinbase Wallet. A Coinbase wallet new
-  to the network is created there first, through Coinbase's own factory only.
+  to the network is created there first, through Coinbase's own factory only,
+  and at most five times per deal.
+- Coinbase can't upgrade ordinary addresses on Avalanche's test network, so those wallets may not
+  work there. The page says so when it can tell.
 - No WalletConnect yet, so a phone browser without a built-in wallet can use only Coinbase Wallet.
 - A regular Coinbase account is not a wallet: it can send USDC but can't sign a deal.
 - The arbitrator is one of MNBR's test keys, and has no page yet. Real use needs an independent one.
@@ -57,8 +70,19 @@ the terminal.
 |---|---|
 | `PLUGIN_PUBLIC_URL` | Its https address once online |
 | `RESEND_API_KEY`, `PLUGIN_EMAIL_FROM` | Email the codes. Required online |
-| `PLUGIN_RPC_URL`, `PLUGIN_LOCKBOX`, `PLUGIN_TREASURY`, `PLUGIN_ARBITRATOR`, `PLUGIN_RELAYER_KEY` | Turn payments on: Base Sepolia, the lockbox, who gets MNBR's fee, who settles disputes, and the key that pays network fees. All or none |
+| `PLUGIN_BASE_RPC_URL`, `PLUGIN_BASE_LOCKBOX` | Take payments on Base Sepolia: a connection to it and the lockbox there |
+| `PLUGIN_ETHEREUM_RPC_URL`, `PLUGIN_ETHEREUM_LOCKBOX` | The same for Ethereum Sepolia |
+| `PLUGIN_AVALANCHE_RPC_URL`, `PLUGIN_AVALANCHE_LOCKBOX` | The same for Avalanche Fuji |
+| `PLUGIN_TREASURY`, `PLUGIN_ARBITRATOR`, `PLUGIN_RELAYER_KEY` | Needed with any network: who gets MNBR's fee, who settles disputes, and the key that pays network fees |
 | `PLUGIN_PROXIES` | Proxies in front of it, so rate limits see the real caller |
+
+Networks without settings aren't offered. Only Base Sepolia has a public lockbox so far.
+
+### Adding a network
+Everything about a network is in [networks.ts](src/payments/networks.ts). That list holds test
+networks only, and the server refuses any other, so real money can't be turned on by a setting.
+Payments are kept in [src/payments](src/payments), which knows only the agreed terms and nothing
+about trips or requests.
 
 ## Test it
 
@@ -69,6 +93,10 @@ old, because the public network forgets old state:
 
     anvil --fork-url https://sepolia.base.org --port 8573
     TEST_FORK_URL=http://127.0.0.1:8573 TEST_DATABASE_URL=… npm test -w @manebra/assistant-plugin
+
+For Ethereum or Avalanche, copy that network, and set `TEST_NETWORK=ethereum` or `avalanche` and
+`TEST_LOCKBOX_ARTIFACT` to the `DealLockbox.json` that `forge build` makes. The test puts a
+lockbox on the local copy only.
 
 Use a throwaway database: the tests empty the plug-in's tables. Without it, only the tests
 that need no database run.
