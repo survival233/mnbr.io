@@ -4,7 +4,8 @@ Holds a buyer's USDC for one deal until the deal's rules pay the traveler or ref
 buyer. No owner, no admin, no upgrades. It runs without MNBR: people named in a deal can
 send every step themselves, and anyone can call `settle` after a deadline.
 
-**Status: test money only. Not deployed, not audited, not used by the agents**
+**Status: test money only, on Base Sepolia at `0x5adb667e5aa2d1bdfc631bd7e4ebd6efbac2ff6f`. Not audited. Used by the
+assistant plug-in, not by the text-message agents**
 (they still use `HandoverEscrow`).
 
 | What happens | Result |

@@ -7,3 +7,4 @@ export * from "./escrow-state";
 export { HandoverEscrowAbi } from "./abi";
 export * from "./spend-policy";
 export * from "./eip3009";
+export * from "./lockbox";

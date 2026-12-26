@@ -19,6 +19,8 @@ const SIGN_IN_TTL = 20 * MINUTE;
 const CODE_TTL = 10 * MINUTE;
 const GRANT_TTL = 5 * MINUTE;
 const ACCESS_TTL = 60 * MINUTE;
+/** Signed in on MNBR's own pages, in a browser. */
+const SESSION_TTL = 12 * 60 * MINUTE;
 const REFRESH_TTL = 60 * 24 * 60 * MINUTE;
 /** An assistant may lose our reply and send its refresh token again. */
 const REFRESH_RETRY = MINUTE;
@@ -33,6 +35,10 @@ const ago = (ms: number) => new Date(Date.now() - ms);
 
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
 export const isLoopback = (host: string) => LOOPBACK.includes(host);
+
+/** Marks a sign-in to MNBR's own pages. Assistants get random ids, so none can have this one. */
+const WEB = "web";
+export const isWebSignIn = (s: PluginSignIn) => s.clientId === WEB;
 
 const clientsStore: OAuthRegisteredClientsStore = {
   async getClient(id) {
@@ -159,8 +165,8 @@ export function createAuth({ resource, sendCode, showStart }: SignInDeps) {
     if (!row || !browser || !same(hash(browser), row.browserHash) || row.grantHash || row.createdAt < ago(SIGN_IN_TTL)) {
       throw new Refused("This sign-in has expired. Go back to your assistant and connect MNBR again.");
     }
-    const client = await clientsStore.getClient(row.clientId);
-    if (!client) throw new Refused("This sign-in has expired. Go back to your assistant and connect MNBR again.");
+    const client = isWebSignIn(row) ? null : await clientsStore.getClient(row.clientId);
+    if (client === undefined) throw new Refused("This sign-in has expired. Go back to your assistant and connect MNBR again.");
     return { signIn: row, client };
   }
 
@@ -182,10 +188,11 @@ export function createAuth({ resource, sendCode, showStart }: SignInDeps) {
     return email;
   }
 
-  /** Right code → where to send the browser so the assistant is connected. */
-  async function finish(signIn: PluginSignIn, browser: string, code: string, rawName: string): Promise<string> {
+  /** Right code → where to send the browser, and for MNBR's own pages the session to keep. */
+  async function finish(signIn: PluginSignIn, browser: string, code: string, rawName: string): Promise<{ to: string; session?: string }> {
+    const web = isWebSignIn(signIn);
     const name = rawName.trim().replace(/\s+/g, " ");
-    if (!/^[\p{L}\p{M}][\p{L}\p{M} .'’-]{0,39}$/u.test(name)) throw new Refused("Enter your first name, using letters only.");
+    if (!web && !/^[\p{L}\p{M}][\p{L}\p{M} .'’-]{0,39}$/u.test(name)) throw new Refused("Enter your first name, using letters only.");
     // Count the try before checking it, so parallel guesses can't get extra tries.
     const { count } = await prisma.pluginSignIn.updateMany({
       where: { id: signIn.id, grantHash: null, codeSentAt: { gt: ago(CODE_TTL) }, attempts: { lt: MAX_ATTEMPTS } },
@@ -199,23 +206,49 @@ export function createAuth({ resource, sendCode, showStart }: SignInDeps) {
     const grant = secret();
     const { email, codeHash } = row;
     await prisma.$transaction(async (tx) => {
-      const user = await tx.pluginUser.upsert({ where: { email }, create: { email, name }, update: { name } });
+      const user = web
+        ? await tx.pluginUser.findUnique({ where: { email } })
+        : await tx.pluginUser.upsert({ where: { email }, create: { email, name }, update: { name } });
+      if (!user) throw new Refused("Nobody uses MNBR with that email. Use the one you connected your assistant with.");
       // Same code hash: a newer code or another address must not slip in between.
       const done = await tx.pluginSignIn.updateMany({
         where: { id: row.id, grantHash: null, codeHash, email },
         data: { userId: user.id, grantHash: hash(grant), grantedAt: new Date(), codeHash: null },
       });
       if (done.count !== 1) throw new Refused("This sign-in has expired. Go back to your assistant and connect MNBR again.");
+      if (web) {
+        await tx.pluginToken.create({
+          data: { hash: hash(grant), kind: "web", signInId: row.id, userId: user.id, clientId: WEB, expiresAt: ago(-SESSION_TTL) },
+        });
+      }
     });
-    return withParams(row.redirectUri, { code: grant, state: row.state });
+    if (web) return { to: row.redirectUri, session: grant };
+    return { to: withParams(row.redirectUri, { code: grant, state: row.state }) };
   }
+
+  /** Start a sign-in to one of MNBR's own pages. `path` is ours, never taken from the person. */
+  async function startWeb(path: string) {
+    await prune();
+    const browser = secret();
+    const signIn = await prisma.pluginSignIn.create({ data: { clientId: WEB, redirectUri: path, codeChallenge: "", browserHash: hash(browser) } });
+    return { signIn, browser };
+  }
+
+  async function sessionUser(session: string | undefined): Promise<string | null> {
+    if (!session) return null;
+    const row = await prisma.pluginToken.findUnique({ where: { hash: hash(session) } });
+    return row?.kind === "web" && row.expiresAt > new Date() ? row.userId : null;
+  }
+
+  const endSession = (session: string) => prisma.pluginToken.deleteMany({ where: { hash: hash(session), kind: "web" } });
 
   async function deny(signIn: PluginSignIn): Promise<string> {
     await prisma.pluginSignIn.deleteMany({ where: { id: signIn.id, grantHash: null } });
+    if (isWebSignIn(signIn)) return signIn.redirectUri;
     return withParams(signIn.redirectUri, { error: "access_denied", state: signIn.state });
   }
 
-  return { provider, current, emailCode, finish, deny };
+  return { provider, current, emailCode, finish, deny, startWeb, sessionUser, endSession };
 }
 
 function withParams(uri: string, params: Record<string, string | null>): string {

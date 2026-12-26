@@ -4,11 +4,15 @@
  *
  * Every function takes the signed-in person's id, and only ever changes what is theirs.
  */
-import { prisma, type PluginOffer, type PluginRequest, type PluginTrip, type Prisma } from "@manebra/db";
+import { prisma, type PluginDeal, type PluginOffer, type PluginRequest, type PluginTrip, type Prisma } from "@manebra/db";
 import { computeFees, formatUsd } from "@manebra/shared";
 import { addDays, earliestToday, fromDay, Refused, toCountry, toDay, toPlace } from "./places";
 
 type Tx = Prisma.TransactionClient;
+
+/** Where people approve and pay for a deal, once payments are set up. */
+let dealUrl: ((offerId: string) => string) | null = null;
+export const setDealUrl = (url: typeof dealUrl) => void (dealUrl = url);
 
 export const CATEGORIES = [
   "electronics", "clothing_shoes", "cosmetics_sealed", "books_media", "food_sealed", "textiles", "crafts", "household", "toys",
@@ -258,6 +262,12 @@ export async function cancel(userId: string, a: { what: "trip" | "request" | "of
         if (offer.proposedBy !== userId) throw new Refused("You can decline this offer, but only the person who made it can take it back.");
         await tx.pluginOffer.update({ where: { id: offer.id }, data: { status: "withdrawn" } });
       } else if (offer.status === "agreed") {
+        // The money's state decides. Once it is locked, only the lockbox's own steps can end the deal.
+        const deal = await tx.pluginDeal.findUnique({ where: { offerId: offer.id } });
+        if (deal && !["wallets", "traveler", "buyer"].includes(deal.state)) {
+          throw new Refused("The money for this deal is already locked or on its way. Use the deal page: the traveler can cancel there, which refunds the shopper.");
+        }
+        await tx.pluginDeal.deleteMany({ where: { offerId: offer.id } });
         await tx.pluginOffer.update({ where: { id: offer.id }, data: { status: "canceled" } });
         await tx.pluginRequest.updateMany({ where: { id: offer.requestId, status: "agreed" }, data: { status: "open" } });
       } else {
@@ -294,25 +304,27 @@ export async function overview(userId: string) {
     prisma.pluginRequest.findMany({ where: { userId, status: "open", needBy: { gte: today } }, orderBy: { needBy: "asc" } }),
     prisma.pluginOffer.findMany({
       where: { AND: [{ OR: [{ shopperId: userId }, { travelerId: userId }] }, { OR: [
-        { status: "agreed" }, { status: "pending", expiresAt: { gt: new Date() } },
+        { status: { in: ["agreed", "completed", "refunded"] } }, { status: "pending", expiresAt: { gt: new Date() } },
         { status: { in: ["declined", "canceled"] }, createdAt: { gt: addDays(new Date(), -7) } },
       ] }] },
       orderBy: { createdAt: "desc" }, take: 60,
     }),
   ]);
-  const [reqs, trs, names] = await Promise.all([
+  const [reqs, trs, names, deals] = await Promise.all([
     prisma.pluginRequest.findMany({ where: { id: { in: offers.map((o) => o.requestId) } } }),
     prisma.pluginTrip.findMany({ where: { id: { in: offers.map((o) => o.tripId) } } }),
     namesOf(offers.flatMap((o) => [o.shopperId, o.travelerId])),
+    prisma.pluginDeal.findMany({ where: { offerId: { in: offers.map((o) => o.id) } } }),
   ]);
   const view = (o: PluginOffer) =>
-    offerView(o, userId, reqs.find((r) => r.id === o.requestId)!, trs.find((t) => t.id === o.tripId)!, names);
+    offerView(o, userId, reqs.find((r) => r.id === o.requestId)!, trs.find((t) => t.id === o.tripId)!, names, deals.find((d) => d.offerId === o.id));
   const pending = offers.filter((o) => o.status === "pending");
   return {
     name: me.name,
     needsYourAnswer: pending.filter((o) => o.proposedBy !== userId).map(view),
     waitingForThem: pending.filter((o) => o.proposedBy === userId).map(view),
     agreedDeals: offers.filter((o) => o.status === "agreed").map(view),
+    finishedDeals: offers.filter((o) => o.status === "completed" || o.status === "refunded").map(view),
     recentlyEnded: offers.filter((o) => o.status === "declined" || o.status === "canceled").map(view),
     openTrips: trips.map(tripView),
     openRequests: requests.map(requestView),
@@ -333,7 +345,21 @@ const requestView = (r: PluginRequest) => ({
   buyIn: r.buyCity ? `${r.buyCity}, ${r.buyCountry}` : r.buyCountry, deliverTo: `${r.toCity}, ${r.toCountry}`, neededBy: fromDay(r.needBy),
 });
 
-function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, names: Map<string, string>) {
+/** Where the money is, in words an assistant can pass on. */
+const MONEY: Record<string, string> = {
+  wallets: "Not paid. Both people need to connect their own wallet on the deal page.",
+  traveler: "Not paid. The traveler needs to approve the deal on the deal page.",
+  buyer: "Not paid. The shopper needs to pay on the deal page.",
+  sending: "The shopper's payment is on its way. Don't buy the item yet.",
+  funded: "The shopper's money is locked. The traveler can buy and bring the item.",
+  claimed: "The traveler says it was delivered. The shopper should confirm or report a problem on the deal page.",
+  confirmed: "The shopper confirmed delivery. The traveler is paid after the problem window.",
+  disputed: "The shopper reported a problem. The arbitrator is deciding.",
+  paid: "Finished. The traveler was paid.",
+  refunded: "Finished. The shopper was refunded.",
+};
+
+function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, names: Map<string, string>, deal?: PluginDeal) {
   const shopping = o.shopperId === me;
   return {
     offerId: o.id, status: o.status, yourRole: shopping ? "shopper" : "traveler",
@@ -345,6 +371,11 @@ function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, 
     },
     travelerReceives: formatUsd(o.itemCostCents + o.travelerFeeCents),
     ...(o.status === "pending" ? { answerBefore: o.expiresAt.toISOString() } : {}),
-    ...(o.status === "agreed" ? { payment: "No money has moved. Paying through MNBR isn't available yet: don't buy the item or send money." } : {}),
+    ...(["agreed", "completed", "refunded"].includes(o.status) ? payment(o, deal) : {}),
   };
+}
+
+function payment(o: PluginOffer, deal?: PluginDeal) {
+  if (!dealUrl) return { payment: "No money has moved. Paying through MNBR isn't available yet: don't buy the item or send money." };
+  return { payment: MONEY[deal?.state ?? "wallets"], dealPage: dealUrl(o.id) };
 }

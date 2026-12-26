@@ -1,0 +1,438 @@
+/**
+ * Whole deals against the real lockbox and real test USDC, on a private local copy of Base
+ * Sepolia, with ordinary wallets and new Coinbase wallets. Opt-in:
+ *   anvil --fork-url https://sepolia.base.org --port 8573
+ *   TEST_DATABASE_URL=… TEST_FORK_URL=http://127.0.0.1:8573 npm test -w @manebra/assistant-plugin
+ */
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestClient, erc20Abi, hashTypedData, http, keccak256, pad, parseAbi, parseEther, parseErc6492Signature, publicActions, serializeErc6492Signature, walletActions, type Address, type Hex } from "viem";
+import { toCoinbaseSmartAccount, toWebAuthnAccount } from "viem/account-abstraction";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { baseSepolia } from "viem/chains";
+import { connectChain, type Chain } from "./chain";
+import { startHarness, terms, testDatabase } from "./test-harness";
+
+const fork = process.env.TEST_FORK_URL?.trim();
+if (fork && !["127.0.0.1", "localhost"].includes(new URL(fork).hostname)) throw new Error("TEST_FORK_URL must be a local chain");
+
+const LOCKBOX: Address = "0x5adb667e5aa2d1bdfc631bd7e4ebd6efbac2ff6f";
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+type Signer = { address: Address; sign: (typedData: string) => Promise<Hex> };
+
+describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wallets", () => {
+  let h: Awaited<ReturnType<typeof startHarness>>;
+  let chain: Chain;
+  let snapshot: Hex;
+  const relayerKey = generatePrivateKey();
+  const arbitrator = privateKeyToAccount(generatePrivateKey());
+  const treasury = privateKeyToAccount(generatePrivateKey()).address;
+  const node = createTestClient({ mode: "anvil", chain: baseSepolia, transport: http(fork ?? "http://127.0.0.1:1") }).extend(publicActions).extend(walletActions);
+
+  const usdcOf = (a: Address) => node.readContract({ address: chain.usdc, abi: erc20Abi, functionName: "balanceOf", args: [a] });
+  async function giveUsdc(to: Address, amount: bigint) {
+    const abi = parseAbi(["function masterMinter() view returns (address)", "function configureMinter(address,uint256) returns (bool)", "function mint(address,uint256) returns (bool)"]);
+    const minter = await node.readContract({ address: chain.usdc, abi, functionName: "masterMinter" });
+    await node.setBalance({ address: minter, value: parseEther("1") });
+    await node.impersonateAccount({ address: minter });
+    for (const call of [
+      { functionName: "configureMinter", args: [minter, amount] } as const, { functionName: "mint", args: [to, amount] } as const,
+    ]) await node.waitForTransactionReceipt({ hash: await node.writeContract({ address: chain.usdc, abi, account: minter, ...call } as any) });
+  }
+  const unpack = (json: string) => {
+    const { domain, types, primaryType, message } = JSON.parse(json);
+    const { EIP712Domain: _, ...rest } = types;
+    return { domain, types: rest, primaryType, message } as any;
+  };
+  /** An ordinary wallet, such as MetaMask. */
+  const ordinary = (): Signer => {
+    const a = privateKeyToAccount(generatePrivateKey());
+    return { address: a.address, sign: (t) => a.signTypedData(unpack(t)) };
+  };
+  /** A Coinbase wallet nobody has used on this network yet. */
+  const coinbase = (version: "1" | "1.1") => async (): Promise<Signer> => {
+    const a = await toCoinbaseSmartAccount({ client: node as any, owners: [privateKeyToAccount(generatePrivateKey())], version });
+    return { address: a.address, sign: (t) => a.signTypedData(unpack(t)) };
+  };
+  /** A Coinbase wallet locked with a passkey, which is what most people have. */
+  async function passkey(): Promise<Signer> {
+    const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = key.publicKey.export({ format: "jwk" });
+    const hex = (b64: string) => Buffer.from(b64, "base64url").toString("hex").padStart(64, "0");
+    const rpId = "keys.coinbase.com";
+    const getFn = async (o: any) => {
+      const clientDataJSON = Buffer.from(JSON.stringify({
+        type: "webauthn.get", challenge: Buffer.from(o.publicKey.challenge).toString("base64url"), origin: `https://${rpId}`, crossOrigin: false,
+      }));
+      const authenticatorData = Buffer.concat([createHash("sha256").update(rpId).digest(), Buffer.from([5, 0, 0, 0, 0])]);
+      const signature = sign("sha256", Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJSON).digest()]), key.privateKey);
+      const ab = (b: Buffer) => new Uint8Array(b).buffer;
+      return { id: "test", response: { authenticatorData: ab(authenticatorData), clientDataJSON: ab(clientDataJSON), signature: ab(signature) } };
+    };
+    const owner = toWebAuthnAccount({ credential: { id: "dGVzdA", publicKey: `0x${hex(jwk.x!)}${hex(jwk.y!)}` as Hex }, getFn: getFn as any, rpId });
+    const a = await toCoinbaseSmartAccount({ client: node as any, owners: [owner], version: "1.1" });
+    return { address: a.address, sign: (t) => a.signTypedData(unpack(t)) };
+  }
+  async function pass(seconds: number) {
+    const to = Number((await node.getBlock()).timestamp) + seconds;
+    await node.setNextBlockTimestamp({ timestamp: BigInt(to) });
+    await node.mine({ blocks: 1 });
+    vi.setSystemTime(to * 1000);
+  }
+
+  async function browser(email: string, offerId: string) {
+    const page = await h.open(`${h.origin}/deal/${offerId}`);
+    await h.post("email", { flow: page.flow, email }, page.cookie);
+    const done = await h.post("code", { flow: page.flow, code: h.codes.get(email)! }, page.cookie);
+    expect(done.headers.get("location")).toBe(`/deal/${offerId}`);
+    const cookie = done.headers.getSetCookie().find((c) => c.startsWith("mnbr_session="))!.split(";")[0]!;
+    const api = async (path = "", body?: object, origin = h.origin) => {
+      const r = await fetch(`${h.origin}/api/deal/${offerId}${path}`, {
+        method: body ? "POST" : "GET", headers: { cookie, origin, "content-type": "application/json" }, body: body && JSON.stringify(body),
+      });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    const ok = async (path = "", body?: object) => {
+      const r = await api(path, body);
+      if (r.status !== 200) throw new Error(r.body.error);
+      return r.body;
+    };
+    const approve = async (step: string, by: Signer) => {
+      const ask = await ok("/prepare", { step });
+      return ok("/submit", { step, dealId: ask.dealId, until: ask.until, signature: await by.sign(ask.typedData) });
+    };
+    return { cookie, api, ok, approve };
+  }
+
+  async function agreed(buyer: Signer = ordinary(), traveler: Signer = ordinary()) {
+    const { ama, kofi, ids } = await h.pair();
+    const offer = await ama.call("make_offer", { ...ids, ...terms });
+    await kofi.call("answer_offer", { offerId: offer.offerId, answer: "accept", totalUsd: 391 });
+    const id = offer.offerId as string;
+    const [shopper, carrier] = [await browser("ama@example.test", id), await browser("kofi@example.test", id)];
+    return { id, ama, kofi, buyer, traveler, shopper, carrier };
+  }
+  type Deal = Awaited<ReturnType<typeof agreed>>;
+  async function connected(buyer?: Signer, traveler?: Signer) {
+    const d = await agreed(buyer, traveler);
+    await d.shopper.ok("/wallet", { address: d.buyer.address });
+    await d.carrier.ok("/wallet", { address: d.traveler.address });
+    return d;
+  }
+  async function funded(buyer?: Signer, traveler?: Signer) {
+    const d = await connected(buyer, traveler);
+    await giveUsdc(d.buyer.address, 391_000_000n);
+    await d.carrier.approve("accept", d.traveler);
+    await d.shopper.approve("pay", d.buyer);
+    return d;
+  }
+  /** Browser sessions end after 12 hours. The database's own clock isn't faked, so extend them instead of signing in again. */
+  const staySignedIn = () => h.prisma.pluginToken.updateMany({ where: { kind: "web" }, data: { expiresAt: new Date(Date.now() + HOUR * 1000) } });
+  const state = async (d: Deal) => (await h.prisma.pluginDeal.findUniqueOrThrow({ where: { offerId: d.id } })).state;
+
+  beforeAll(async () => {
+    chain = await connectChain({ rpcUrl: fork!, lockbox: LOCKBOX, treasury, arbitrator: arbitrator.address, relayerKey });
+    h = await startHarness(chain);
+  });
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    await h.reset();
+    snapshot = await node.snapshot();
+    await node.setBalance({ address: privateKeyToAccount(relayerKey).address, value: parseEther("1") });
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await node.revert({ id: snapshot });
+    await node.request({ method: "evm_setTime" as any, params: [Date.now()] as any }).catch(() => {});
+  });
+  afterAll(() => h?.stop());
+
+  for (const [name, make] of [["ordinary wallets", async () => ordinary()], ["new Coinbase wallets", coinbase("1")], ["new Coinbase wallets (v1.1)", coinbase("1.1")], ["new Coinbase wallets that use a passkey", passkey]] as const) {
+    it(`takes a deal from payment to payout with ${name}`, async () => {
+      const d = await connected(await make(), await make());
+      expect((await d.shopper.ok()).short).toBe("$391.00");
+      await giveUsdc(d.buyer.address, 391_000_000n);
+      expect(await d.carrier.ok()).toMatchObject({ state: "traveler", steps: ["accept"] });
+      await d.carrier.approve("accept", d.traveler);
+      expect(await d.shopper.ok()).toMatchObject({ state: "buyer", steps: ["pay"], short: null });
+      await d.shopper.approve("pay", d.buyer);
+      expect(await usdcOf(d.buyer.address)).toBe(0n);
+      expect(await usdcOf(LOCKBOX)).toBe(391_000_000n);
+      expect((await d.kofi.call("my_mnbr")).agreedDeals[0].payment).toMatch(/money is locked/);
+
+      await d.shopper.approve("confirm", d.buyer);
+      expect(await state(d)).toBe("confirmed");
+      await h.app.settleDue();
+      expect(await usdcOf(d.traveler.address)).toBe(0n);
+      await pass(2 * DAY + 60);
+      await h.app.settleDue();
+      expect([await usdcOf(d.traveler.address), await usdcOf(treasury), await usdcOf(LOCKBOX)]).toEqual([340_000_000n, 51_000_000n, 0n]);
+      expect((await h.prisma.pluginOffer.findUniqueOrThrow({ where: { id: d.id } })).status).toBe("completed");
+    });
+  }
+
+  it("pays the traveler if the buyer goes quiet after delivery", async () => {
+    const d = await funded();
+    await expect(d.carrier.approve("claim", d.traveler)).rejects.toThrow(/isn't available/);
+    await pass(8 * DAY);
+    await staySignedIn();
+    await d.carrier.approve("claim", d.traveler);
+    expect((await d.shopper.ok()).steps).toEqual(["confirm", "report"]);
+    await pass(7 * DAY + 60);
+    await h.app.settleDue();
+    expect(await usdcOf(d.traveler.address)).toBe(340_000_000n);
+  });
+
+  it("refunds the buyer in full if nobody says it was delivered", async () => {
+    const d = await funded();
+    await pass(12 * DAY);
+    await h.app.settleDue();
+    expect(await usdcOf(d.buyer.address)).toBe(391_000_000n);
+    expect((await h.prisma.pluginOffer.findUniqueOrThrow({ where: { id: d.id } })).status).toBe("refunded");
+  });
+
+  it("refunds the buyer in full when the traveler cancels", async () => {
+    const d = await funded();
+    await d.carrier.approve("cancel", d.traveler);
+    expect(await usdcOf(d.buyer.address)).toBe(391_000_000n);
+    expect(await state(d)).toBe("refunded");
+  });
+
+  it("stops the payout when the buyer reports a problem", async () => {
+    const d = await funded();
+    await d.shopper.approve("confirm", d.buyer);
+    await d.shopper.approve("report", d.buyer);
+    await pass(3 * DAY);
+    await h.app.settleDue();
+    expect(await state(d)).toBe("disputed");
+    expect(await usdcOf(LOCKBOX)).toBe(391_000_000n);
+  });
+
+  it("refuses approvals from any other wallet", async () => {
+    const d = await connected();
+    await giveUsdc(d.buyer.address, 391_000_000n);
+    await expect(d.carrier.approve("accept", ordinary())).rejects.toThrow(/doesn't match/);
+    await expect(d.shopper.approve("accept", d.buyer)).rejects.toThrow(/isn't available/);
+    for (const signature of ["0x", "0x12", `0x${"6492".repeat(20)}`, `0x${"00".repeat(65)}`, "hello"]) {
+      const { dealId, until } = await d.carrier.ok("/prepare", { step: "accept" });
+      expect((await d.carrier.api("/submit", { step: "accept", dealId, until, signature })).status).toBe(400);
+    }
+    await d.carrier.approve("accept", d.traveler);
+    await expect(d.shopper.approve("pay", ordinary())).rejects.toThrow(/doesn't match/);
+    expect(await state(d)).toBe("buyer");
+    expect(await usdcOf(d.buyer.address)).toBe(391_000_000n);
+  });
+
+  it("never calls a wallet factory it doesn't know", async () => {
+    // A valid wallet in every way, but made by a stranger's copy of the factory.
+    const factory: Address = "0x1111111111111111111111111111111111111111";
+    await node.setCode({ address: factory, bytecode: (await node.getCode({ address: "0x0BA5ED0c6AA8c49038F819E587E2633c4A9F428a" }))! });
+    const owner = privateKeyToAccount(generatePrivateKey());
+    const address = await node.readContract({
+      address: factory, abi: parseAbi(["function getAddress(bytes[] owners, uint256 nonce) view returns (address)"]),
+      functionName: "getAddress", args: [[pad(owner.address)], 0n],
+    });
+    const wallet = await toCoinbaseSmartAccount({ client: node as any, owners: [owner], version: "1", address });
+    const d = await connected(undefined, { address, sign: async () => "0x" });
+    const ask = await d.carrier.ok("/prepare", { step: "accept" });
+    const typed = unpack(ask.typedData);
+    const { data, signature: inner } = parseErc6492Signature(await wallet.signTypedData(typed)) as { data: Hex; signature: Hex };
+    const signature = serializeErc6492Signature({ address: factory, data, signature: inner });
+    expect(await node.verifyHash({ address, hash: hashTypedData(typed), signature })).toBe(true);
+    const sent = () => node.getTransactionCount({ address: privateKeyToAccount(relayerKey).address });
+    const before = await sent();
+    expect((await d.carrier.api("/submit", { step: "accept", dealId: ask.dealId, until: ask.until, signature })).body.error).toMatch(/isn't set up on Base/);
+    expect(await sent()).toBe(before);
+  });
+
+  it("throws old approvals away when a wallet changes", async () => {
+    const d = await connected();
+    await giveUsdc(d.buyer.address, 391_000_000n);
+    await d.carrier.approve("accept", d.traveler);
+    const old = await d.shopper.ok("/prepare", { step: "pay" });
+    const signature = await d.buyer.sign(old.typedData);
+    const next = ordinary();
+    await d.carrier.ok("/wallet", { address: next.address });
+    expect((await d.shopper.api("/submit", { step: "pay", dealId: old.dealId, until: old.until, signature })).body.error).toMatch(/changed/);
+    expect(await d.shopper.ok()).toMatchObject({ state: "traveler", steps: [] });
+    await d.carrier.approve("accept", next);
+    await d.shopper.approve("pay", d.buyer);
+    await expect(d.carrier.ok("/wallet", { address: ordinary().address })).rejects.toThrow(/can't change/);
+  });
+
+  it("asks the traveler to approve again when nobody paid in time", async () => {
+    const d = await connected();
+    await d.carrier.approve("accept", d.traveler);
+    const before = (await d.shopper.ok()).dealId;
+    await pass(2 * DAY);
+    await staySignedIn();
+    const v = await d.carrier.ok();
+    expect(v).toMatchObject({ state: "traveler", steps: ["accept"] });
+    expect(v.dealId).not.toBe(before);
+  });
+
+  it("pays once, even when the button is pressed twice", async () => {
+    const d = await connected();
+    await giveUsdc(d.buyer.address, 800_000_000n);
+    await d.carrier.approve("accept", d.traveler);
+    const r = await Promise.allSettled([d.shopper.approve("pay", d.buyer), d.shopper.approve("pay", d.buyer)]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    // The second press stops at MNBR; it doesn't rely on the lockbox to refuse it.
+    expect(String((r.find((x) => x.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/changed while|isn't available/);
+    expect(await usdcOf(d.buyer.address)).toBe(409_000_000n);
+    expect(await state(d)).toBe("funded");
+  });
+
+  it("doesn't let an assistant cancel a deal whose money is locked", async () => {
+    const d = await funded();
+    for (const who of [d.ama, d.kofi]) expect((await who.raw("cancel", { what: "offer", id: d.id })).text).toMatch(/already locked/);
+    expect(await state(d)).toBe("funded");
+  });
+
+  it("frees a payment that never arrived, and only after it can't arrive", async () => {
+    const d = await connected();
+    await d.carrier.approve("accept", d.traveler);
+    const until = new Date(Date.now() + 20 * 60_000);
+    await h.prisma.pluginDeal.update({ where: { offerId: d.id }, data: { state: "sending", sendingUntil: until } });
+    await h.app.settleDue();
+    expect(await state(d)).toBe("sending");
+    await pass(25 * 60);
+    await h.app.settleDue();
+    expect(await state(d)).toBe("buyer");
+  });
+
+  it("notices a payment that landed while MNBR was down", async () => {
+    const d = await funded();
+    await h.prisma.pluginDeal.update({ where: { offerId: d.id }, data: { state: "sending", sendingUntil: new Date(Date.now() + 60_000), deadline: null } });
+    await h.app.settleDue();
+    expect(await state(d)).toBe("funded");
+  });
+
+  it("offers and accepts only the step that is due", async () => {
+    const d = await connected();
+    const until = String(Math.floor(Date.now() / 1000) + 600);
+    const { dealId } = await d.carrier.ok();
+    for (const [who, step] of [[d.shopper, "accept"], [d.shopper, "pay"], [d.carrier, "claim"], [d.carrier, "cancel"], [d.carrier, "pay"]] as const) {
+      expect((await who.api("/prepare", { step })).body.error).toMatch(/isn't available/);
+      expect((await who.api("/submit", { step, dealId, until, signature: `0x${"11".repeat(65)}` })).body.error).toMatch(/isn't available/);
+    }
+    expect((await d.carrier.api("/prepare", { step: "payTraveler" })).body.error).toMatch(/doesn't exist/);
+  });
+
+  it("refuses old approvals, and ones that would stay usable too long", async () => {
+    const d = await connected();
+    const ask = await d.carrier.ok("/prepare", { step: "accept" });
+    const signature = await d.traveler.sign(ask.typedData);
+    for (const until of [Math.floor(Date.now() / 1000) - 5, Math.floor(Date.now() / 1000) + 2 * HOUR]) {
+      expect((await d.carrier.api("/submit", { step: "accept", dealId: ask.dealId, until: String(until), signature })).body.error).toMatch(/ran out of time/);
+    }
+  });
+
+  it("keeps the traveler's approval when a wallet reconnects unchanged", async () => {
+    const d = await connected();
+    await d.carrier.approve("accept", d.traveler);
+    await d.shopper.ok("/wallet", { address: d.buyer.address });
+    expect(await state(d)).toBe("buyer");
+  });
+
+  it("asks for a payment only from a wallet that can cover it", async () => {
+    const d = await connected();
+    await giveUsdc(d.buyer.address, 390_999_999n);
+    await d.carrier.approve("accept", d.traveler);
+    expect((await d.shopper.ok()).short).toBe("$0.01");
+    expect((await d.shopper.api("/prepare", { step: "pay" })).body.error).toMatch(/enough test USDC/);
+  });
+
+  it("won't start a payment once the delivery date has passed", async () => {
+    const d = await agreed();
+    await h.prisma.pluginOffer.update({ where: { id: d.id }, data: { deliverBy: new Date(Date.now() - 2 * DAY * 1000) } });
+    await d.shopper.ok("/wallet", { address: d.buyer.address });
+    await expect(d.carrier.ok("/wallet", { address: d.traveler.address })).rejects.toThrow(/date has passed/);
+  });
+
+  it("isn't taken back a step by a network node that lags behind", async () => {
+    const d = await funded();
+    await h.prisma.pluginDeal.update({ where: { offerId: d.id }, data: { state: "claimed" } });
+    expect((await d.shopper.ok()).state).toBe("claimed");
+  });
+
+  it("sends its transactions one at a time", async () => {
+    const wallets = await Promise.all([1, 2, 3].map(() => coinbase("1")()));
+    const typed = JSON.stringify({ domain: { name: "t" }, types: { T: [{ name: "a", type: "uint256" }] }, primaryType: "T", message: { a: 1 } });
+    const hash = hashTypedData(unpack(typed));
+    await Promise.all(wallets.map(async (w) => chain.checkSignature(w.address, hash, await w.sign(typed))));
+    for (const w of wallets) expect(await node.getCode({ address: w.address })).toBeTruthy();
+  });
+
+  it("won't let a wallet burn MNBR's network fees", async () => {
+    // Says yes to every signature, after a very long loop.
+    const greedy: Signer = { address: "0x2222222222222222222222222222222222222222", sign: async () => `0x${"12".repeat(65)}` };
+    await node.setCode({ address: greedy.address, bytecode: "0x620300005b600190038060045750631626ba7e60e01b60005260206000f3" });
+    const d = await connected(undefined, greedy);
+    await giveUsdc(d.buyer.address, 391_000_000n);
+    await d.carrier.approve("accept", greedy);
+    await expect(d.shopper.approve("pay", d.buyer)).rejects.toThrow(/too much network power/);
+    expect(await state(d)).toBe("buyer");
+  });
+
+  it("forgets the payment details of a deal that is called off", async () => {
+    const d = await connected();
+    await d.kofi.call("cancel", { what: "offer", id: d.id });
+    expect(await h.prisma.pluginDeal.count()).toBe(0);
+    expect((await d.shopper.api()).body.error).toMatch(/isn't agreed/);
+  });
+
+  it("ends a browser session when its time is up", async () => {
+    const d = await agreed();
+    await h.prisma.pluginToken.updateMany({ where: { kind: "web" }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    expect((await d.shopper.api()).status).toBe(401);
+  });
+
+  it("keeps deals private and other sites out", async () => {
+    const d = await agreed();
+    await h.connect("eve@example.test", "Eve");
+    const eve = await browser("eve@example.test", d.id);
+    expect(await eve.api()).toMatchObject({ status: 400, body: { error: expect.stringMatching(/isn't yours/) } });
+    expect((await eve.api("/wallet", { address: ordinary().address })).status).toBe(400);
+    expect((await d.shopper.api("/wallet", { address: ordinary().address }, "https://evil.example")).status).toBe(403);
+    expect((await fetch(`${h.origin}/api/deal/${d.id}`)).status).toBe(401);
+    // An assistant's token isn't a browser session.
+    const token = (d.ama.saved as any).tokens.access_token;
+    expect((await fetch(`${h.origin}/api/deal/${d.id}`, { headers: { cookie: `mnbr_session=${token}` } })).status).toBe(401);
+    // And a browser session isn't an assistant's token.
+    const session = d.shopper.cookie.split("=")[1]!;
+    expect((await fetch(`${h.origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${session}` } })).status).toBe(401);
+    await fetch(`${h.origin}/signout`, { method: "POST", headers: { cookie: d.shopper.cookie, origin: h.origin } });
+    expect((await d.shopper.api()).status).toBe(401);
+  });
+
+  it("only signs in people who already use MNBR", async () => {
+    const d = await agreed();
+    const page = await h.open(`${h.origin}/deal/${d.id}`);
+    await h.post("email", { flow: page.flow, email: "new@example.test" }, page.cookie);
+    const r = await h.post("code", { flow: page.flow, code: h.codes.get("new@example.test")! }, page.cookie);
+    expect(r.status).toBe(400);
+    expect(r.headers.getSetCookie().some((c) => c.startsWith("mnbr_session="))).toBe(false);
+    expect(await h.prisma.pluginUser.count()).toBe(2);
+  });
+
+  it("refuses wallets that would break the deal", async () => {
+    const d = await agreed();
+    for (const address of [LOCKBOX, chain.usdc, treasury, arbitrator.address, "0x0000000000000000000000000000000000000000", "nonsense"]) {
+      expect((await d.shopper.api("/wallet", { address })).status).toBe(400);
+    }
+    await d.shopper.ok("/wallet", { address: d.buyer.address });
+    await expect(d.carrier.ok("/wallet", { address: d.buyer.address })).rejects.toThrow(/other person/);
+  });
+
+  it("has both people sign the terms they were shown", async () => {
+    const d = await connected();
+    const v = await d.carrier.ok();
+    expect(v.agreement).toContain("Item price $300.00 + traveler's fee $40.00 + MNBR fee $51.00 = $391.00");
+    const { message } = JSON.parse((await d.carrier.ok("/prepare", { step: "accept" })).typedData);
+    expect(message.termsHash).toBe(keccak256(new TextEncoder().encode(v.agreement)));
+    expect(BigInt(message.travelerAmount)).toBe(340_000_000n);
+    expect(BigInt(message.fee)).toBe(51_000_000n);
+  });
+});

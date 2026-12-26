@@ -821,3 +821,27 @@ model PluginOffer {
   @@index([travelerId, createdAt])
   @@map("plugin_offers")
 }
+
+/// Paying for an agreed offer through the DealLockbox. The chain decides what happened;
+/// this row only holds what both people sign and the last state we read.
+model PluginDeal {
+  offerId            String    @id @map("offer_id") @db.Uuid
+  buyerWallet        String?   @map("buyer_wallet") @db.VarChar(42)
+  travelerWallet     String?   @map("traveler_wallet") @db.VarChar(42)
+  // Set together once both wallets are known. Amounts and times are decimal strings.
+  dealId             String?   @unique @map("deal_id") @db.VarChar(66)
+  terms              Json?
+  agreement          String?
+  travelerSignature  String?   @map("traveler_signature")
+  // wallets | traveler | buyer | sending | funded | claimed | confirmed | disputed | paid | refunded
+  state              String    @default("wallets") @db.VarChar(16)
+  /// While sending: when the buyer's payment approval stops working.
+  sendingUntil       DateTime? @map("sending_until") @db.Timestamptz()
+  /// While the money is locked: when the current step's time runs out.
+  deadline           DateTime? @db.Timestamptz()
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@index([state, deadline])
+  @@map("plugin_deals")
+}
