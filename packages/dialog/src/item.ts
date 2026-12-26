@@ -162,16 +162,37 @@ export function parseMerchantName(text: string): MerchantSlug | null {
 
 const QTY_WORDS: Record<string, number> = { two: 2, three: 3, four: 4 };
 
+const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const COUNTED = new RegExp(
+  String.raw`^((?:(?:please|hey|hi|hello|can you|could you|i(?:'|’)?d like|i|we|want|need|would like|like|to|you|get|buy|find|order|bring|shop|send|for|me|us)[,\s]+)*)` +
+    String.raw`(\d{1,4}|a dozen|${COUNT_WORDS.join("|")})\s*(?:x\s+|×\s*|\s)(?:(?:pairs?|units?|pieces?|copies|pcs)\s+of\s+|pairs?\s+)?(?=[a-z])(.+)$`,
+  "i",
+);
+/** A number before one of these describes the item ("12 pack", "65 inch") or isn't an item. */
+const NOT_A_COUNT =
+  /^(?:of|to|or|and|packs?|pk|ct|counts?|piece|pcs?|inch(?:es)?|in|cm|mm|m|ft|feet|foot|oz|ounces?|ml|l|lit(?:er|re)s?|g|kg|grams?|lbs?|pounds?|tb|gb|mb|mah|w|watts?|v|volts?|hz|k|mp|ply|star|way|port|person|seater|tier|speed|days?|weeks?|months?|years?|yrs?|hours?|hrs?|minutes?|min|dollars?|usd|bucks|percent|am|pm|st|nd|rd|th|january|february|march|april|may|june|july|august|september|october|november|december)\b/i;
+
+/** “I need 10 iPhones” → 10 of “iPhones”, and the request without the number. */
+export function parseCountedItem(text: string): { quantity: number; item: string; rest: string } | null {
+  const m = COUNTED.exec((text ?? "").trim().replace(/\s+/g, " "));
+  if (!m) return null;
+  const [, before, count, item] = m as unknown as [string, string, string, string];
+  if (NOT_A_COUNT.test(item) || (/^5\d\d$/.test(count) && /^(?:jeans|levi)/i.test(item))) return null;
+  const word = COUNT_WORDS.indexOf(count.toLowerCase());
+  const quantity = /^\d/.test(count) ? Number(count) : word < 0 ? 12 : word + 2;
+  return quantity >= 2 ? { quantity, item, rest: `${before}${item}` } : null;
+}
+
 /** Cart qty from CONTINUE copy like “2 of those”. */
 export function parseCartQty(text: string): number | null {
   const t = (text ?? "").trim();
   const m = t.match(
-    /^(?:(?:i(?:'|’)ll take|get me|make it)\s+)?(?:(\d+)|(two|three|four)|a couple)\s+(?:of\s+)?(?:those|them|these|that|this|it)\b/i,
+    /^(?:(?:i(?:'|’)ll take|get me|make it)\s+)?(?:(\d{1,4})|(two|three|four)|a couple)\s+(?:of\s+)?(?:those|them|these|that|this|it)\b/i,
   );
   if (!m) return null;
   if (m[1]) {
     const n = parseInt(m[1], 10);
-    return Number.isFinite(n) && n >= 1 && n <= 20 ? n : null;
+    return Number.isFinite(n) && n >= 1 ? n : null;
   }
   if (m[2]) return QTY_WORDS[m[2].toLowerCase()] ?? null;
   return 2;

@@ -43,8 +43,8 @@ beforeEach(() => {
   api.cancelChatOrder.mockResolvedValue("cancelled");
 });
 
-// Item $10 + tax 0 + duty $0.50 + traveler $5, plus 15% service fee = $17.83.
-const TOTAL = 1783;
+// Item $10 + tax 0 + traveler $5, plus 15% service fee = $17.25.
+const TOTAL = 1725;
 let n = 0;
 async function agreed(): Promise<Session> {
   const id = `usr_usdc_${++n}`;
@@ -78,8 +78,8 @@ it("asks for payment once a traveler agrees, and pays only on YES", async () => 
   const s = await agreed();
   await Promise.all([syncWaitingShoppers(), syncWaitingShoppers()]); // ticks overlap
   expect(api.openChatOrder).toHaveBeenCalledTimes(1);
-  expect(api.openChatOrder.mock.calls[0]![0]).toMatchObject({ itemCostCents: 1050, travelerFeeCents: 500, totalCents: TOTAL });
-  expect(sent()).toMatch(/\$17\.83.*Reply YES/s);
+  expect(api.openChatOrder.mock.calls[0]![0]).toMatchObject({ itemCostCents: 1000, travelerFeeCents: 500, totalCents: TOTAL });
+  expect(sent()).toMatch(/\$17\.25.*Reply YES/s);
   const offerId = s.bidId!;
   await text(s, "yes but how does it work?");
   expect(api.payChatOrder).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ it("does not take a yes sent before the price was shown as consent", async () =>
 }, 30_000);
 
 it("gives the wallet address when short, and says when the USDC arrives", async () => {
-  api.chatWallet.mockResolvedValue({ address: "0xWALLET", balanceCents: 783 });
+  api.chatWallet.mockResolvedValue({ address: "0xWALLET", balanceCents: 725 });
   const s = await agreed();
   await syncWaitingShoppers();
   expect(sent()).toMatch(/\$10\.00 more/);

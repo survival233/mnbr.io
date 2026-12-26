@@ -13,6 +13,7 @@
     "@manebra/shared": "*",
     "@manebra/dialog": "*",
     "@manebra/agents": "*",
+    "@manebra/compliance": "*",
     "@manebra/flights": "*",
     "@manebra/llm": "*",
     "@manebra/calendar": "*",

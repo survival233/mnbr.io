@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@manebra/dialog": "*",
+    "@manebra/geo": "*",
     "@manebra/shared": "*"
   },
   "devDependencies": {

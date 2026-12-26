@@ -12,6 +12,7 @@ import {
   type FlightOption,
 } from "@manebra/flights";
 import { normalizeCity } from "@manebra/calendar";
+import { customsFor, customsNote } from "@manebra/compliance";
 import { hubCity, sameMetro, metroAirports, resolveAirportInMetro } from "@manebra/geo";
 import { upsertLiveTrip, listFundedOffers, getTravelerCard } from "@manebra/db";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
@@ -371,6 +372,11 @@ async function afterTripCommitted(s: Session, deps: { reply: ReplyFn; say: SayFn
   await maybePingFundedAsk(s, deps);
 }
 
+/** What this traveler should know about customs before saying yes. */
+export function travelerCustoms(s: Session, offer: { item: string; itemCostCents?: number }, to: string): string | null {
+  return customsNote(customsFor({ item: offer.item, itemCents: offer.itemCostCents ?? 0, from: s.trip?.origin, to }), "traveler");
+}
+
 async function maybePingFundedAsk(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<void> {
   if (stayOf(s).lastOfferId) {
     s.step = "trip_confirmed";
@@ -394,6 +400,7 @@ async function maybePingFundedAsk(s: Session, deps: { reply: ReplyFn; say: SayFn
           merchant: match.nextTravelerName?.trim() || "the store",
           itemCents: match.itemCostCents ?? 0,
           earningsCents: match.travelerFeeCents || 0,
+          customs: travelerCustoms(s, match, dest),
         }),
       );
       s.step = "await_earn_opt_in";

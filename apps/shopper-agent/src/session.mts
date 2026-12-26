@@ -17,6 +17,7 @@ export type Step =
   | "await_traveler"
   | "await_brief_confirm"
   | "await_traveler_decision"
+  | "await_quantity"
   | "await_pay_confirm"
   | "await_handover_done"
   | "done";
@@ -69,6 +70,8 @@ export type Session = {
   selected?: ProductListing;
   /** Persisted SKU + qty. Recap reads this, not leftover chat. */
   cart?: { listingId: string; qty: number };
+  /** How many they asked for, before picking one: "10 iPhones". */
+  asked?: { quantity: number; item: string };
   /** Hash of the shown recap. Confirm must match this. */
   recapHash?: string;
   /** “from Amazon” filter for searchProducts. Not catalog geo. */
@@ -208,6 +211,7 @@ export function resetSession(s: Session) {
   s.listings = undefined;
   s.selected = undefined;
   s.cart = undefined;
+  s.asked = undefined;
   s.recapHash = undefined;
   s.merchantFilter = undefined;
   s.funded = undefined;

@@ -11,7 +11,7 @@ import {
   sessionKey,
   type Session,
 } from "./session.mts";
-import { handleTravelInbound, sendTravelerWallet, resumeAfterTravelerCard, maybeHandleCalendar, deliverCalendarOAuth } from "./travel-flow.mts";
+import { handleTravelInbound, travelerCustoms, sendTravelerWallet, resumeAfterTravelerCard, maybeHandleCalendar, deliverCalendarOAuth } from "./travel-flow.mts";
 import { blankTrip } from "./trip-state.mts";
 import {
   getOpenOfferForTraveler,
@@ -177,6 +177,7 @@ function requestInvite(s: Session, offer: {
     merchant,
     itemCents: offer.itemCostCents ?? 0,
     earningsCents: offer.travelerFeeCents || 0,
+    customs: travelerCustoms(s, offer, dest),
   });
 }
 

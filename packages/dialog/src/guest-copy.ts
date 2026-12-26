@@ -358,11 +358,14 @@ export function travelerAsk(args: {
   merchant: string;
   itemCents: number;
   earningsCents: number;
+  /** What they should know about customs before answering. */
+  customs?: string | null;
 }): string[] {
   return [
     `You’re going to ${args.city}.`,
     `Someone needs ${args.title} (${args.merchant}, ${formatUsd(args.itemCents)}).`,
     `Traveler earnings ${formatUsd(args.earningsCents)}.`,
+    ...(args.customs ? [args.customs] : []),
     `Want it?`,
   ];
 }

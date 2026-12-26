@@ -36,6 +36,7 @@ const net = networkFor("base");
 const realSetTimeout = globalThis.setTimeout;
 const dir = mkdtempSync(join(tmpdir(), "page-journey-"));
 
+vi.setConfig({ hookTimeout: 45_000 }); // setup copies a public network, which can be slow
 describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the deal page", () => {
   const node = createTestClient({ mode: "anvil", chain: net.chain, transport: http(fork ?? "http://127.0.0.1:1") }).extend(publicActions).extend(walletActions);
   const treasury = privateKeyToAccount(generatePrivateKey()).address;
@@ -112,7 +113,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
       selected: { listingId: "t:1", productTitle: "Book", storeName: "Test", priceCents: 1000, taxCents: 0, includesTax: true, productUrl: "https://shop.example.com/book" },
     });
     await db.writeOffer({
-      id: offerId, travelerId: T.phone, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1783,
+      id: offerId, travelerId: T.phone, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1725,
       needBy: null, destinationCity: "Lagos", bidId: offerId, escrowId: "", handoverCode: "", status: "offered",
       shopperKey: S.phone, shopperChatId: S.chatId, notifiedShopper: false, notifiedTraveler: true, notifiedTravelerFunded: false,
     });
@@ -184,7 +185,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     await buyer.connect();
     await traveler.connect();
     await traveler.approve("accept");
-    await giveUsdc(buyer.wallet.address, 17_830_000n);
+    await giveUsdc(buyer.wallet.address, 17_250_000n);
     await buyer.approve("pay");
     await pass(3 * 60_000);
     await h.app.settleDue();
@@ -196,15 +197,15 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     // A real card on file, which an order paid with test money must never touch.
     await db.setConnectedCard({ identity: o.T.phone, agentcardUserId: "card-user", isDefault: true });
     expect(await db.getTravelerCard(o.T.phone)).toBeTruthy();
-    await hears(o, "shopper", /The total is \$17\.83/);
-    await hears(o, "traveler", /You’ll get \$15\.50 in test USDC for Book/);
+    await hears(o, "shopper", /The total is \$17\.25/);
+    await hears(o, "traveler", /You’ll get \$15\.00 in test USDC for Book/);
     expect(lastLink(o, "shopper")).not.toBe(lastLink(o, "traveler"));
 
     const buyer = await open(lastLink(o, "shopper"));
     const traveler = await open(lastLink(o, "traveler"));
     expect(buyer.path).toBe(traveler.path);
-    expect(await buyer.api("")).toMatchObject({ role: "buyer", other: "Ama", item: "Book", total: "$17.83", mnbrFee: "$2.33", from: "Paris", to: "Lagos", link: "https://shop.example.com/book" });
-    expect(await traveler.api("")).toMatchObject({ role: "traveler", other: "your shopper", travelerReceives: "$15.50" });
+    expect(await buyer.api("")).toMatchObject({ role: "buyer", other: "Ama", item: "Book", total: "$17.25", mnbrFee: "$2.25", from: "Paris", to: "Lagos", link: "https://shop.example.com/book" });
+    expect(await traveler.api("")).toMatchObject({ role: "traveler", other: "your shopper", travelerReceives: "$15.00" });
 
     await traveler.connect();
     await buyer.connect();
@@ -212,17 +213,17 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     await hears(o, "traveler", /Approve the deal for Book/);
     await (await openAgain(o, "traveler", traveler)).approve("accept");
     await pass(3 * 60_000);
-    await hears(o, "shopper", /You can pay \$17\.83 here/);
+    await hears(o, "shopper", /You can pay \$17\.25 here/);
     expect(o.heard("traveler").join("\n")).not.toMatch(/money for Book is locked/);
 
-    await giveUsdc(buyer.wallet.address, 17_830_000n);
+    await giveUsdc(buyer.wallet.address, 17_250_000n);
     await buyer.approve("pay");
     for (let i = 0; i < 3; i++) await tick();
     // Paid, but the network could still undo it: nobody may be told it's locked.
     expect(out.map((m) => m.text).join("\n")).not.toMatch(/is locked, and|money for Book is locked/);
     await pass(3 * 60_000);
     await h.app.settleDue();
-    await hears(o, "shopper", /Your \$17\.83 is locked/);
+    await hears(o, "shopper", /Your \$17\.25 is locked/);
     await hears(o, "traveler", /money for Book is locked.*don’t spend real money/s);
     expect((await o.offer()).status).toBe("funded");
     expect(o.s.pageOrder).toBeUndefined();
@@ -234,8 +235,8 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     await pass(3 * 60_000);
     await h.app.settleDue();
     await hears(o, "shopper", /Ama has been paid for Book/);
-    await hears(o, "traveler", /You’ve been paid \$15\.50/);
-    expect([await usdcOf(buyer.wallet.address), await usdcOf(traveler.wallet.address), await usdcOf(treasury)]).toEqual([0n, 15_500_000n, 2_330_000n]);
+    await hears(o, "traveler", /You’ve been paid \$15\.00/);
+    expect([await usdcOf(buyer.wallet.address), await usdcOf(traveler.wallet.address), await usdcOf(treasury)]).toEqual([0n, 15_000_000n, 2_250_000n]);
     expect((await o.offer()).status).toBe("released");
     await tick();
     expect(await o.deal()).toMatchObject({ status: "completed", closed: true });
