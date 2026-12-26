@@ -265,6 +265,7 @@ export function createDeals(chain: Chain) {
     const total = centsToUsdc(o.totalCents);
     const balance = role === "buyer" && wallet && ["wallets", "traveler", "buyer"].includes(deal.state)
       ? await chain.balance(wallet as Address).catch(() => null) : null;
+    const steps = stepsFor(role, deal);
     return {
       role, other: other.name, state: deal.state as State,
       item: r.item, link: r.itemUrl, from: `${t.fromCity}, ${t.fromCountry}`, to: `${r.toCity}, ${r.toCountry}`, departs: fromDay(t.departOn), deliverBy: fromDay(o.deliverBy),
@@ -272,7 +273,8 @@ export function createDeals(chain: Chain) {
       travelerReceives: formatUsd(o.itemCostCents + o.travelerFeeCents),
       wallet, canChangeWallet: ["wallets", "traveler", "buyer"].includes(deal.state), otherConnected: Boolean(role === "buyer" ? deal.travelerWallet : deal.buyerWallet),
       short: balance !== null && balance < total ? formatUsd(Number((total - balance + 9_999n) / 10_000n)) : null,
-      deadline: deal.deadline?.toISOString() ?? null, steps: stepsFor(role, deal),
+      deadline: deal.deadline?.toISOString() ?? null, steps,
+      setupEth: Boolean(wallet && steps.length) && (await chain.needsSetupEth(wallet as Address)),
       agreement: deal.agreement, dealId: deal.dealId, lockbox: chain.lockbox, explorer: chain.explorer, network: chain.networkName, chainId: chain.chainId,
     };
   }

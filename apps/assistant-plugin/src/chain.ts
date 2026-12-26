@@ -10,7 +10,7 @@ import {
   isAddressEqual, parseErc6492Signature, type Address, type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
+import { base, baseSepolia } from "viem/chains";
 import { Refused } from "./places";
 
 /**
@@ -24,8 +24,10 @@ const WALLET_FACTORIES: Address[] = ["0x0BA5ED0c6AA8c49038F819E587E2633c4A9F428a
  * Two passkey wallets paying is the most expensive real case (see the integration tests).
  */
 const MAX_GAS = 3_000_000n;
+/** Coinbase quoted 0.0000029 ETH to set up a wallet on a new network (Dec 2026). */
+const SETUP_ETH = 5_000_000_000_000n;
 
-export type ChainConfig = { rpcUrl: string; lockbox: Address; treasury: Address; arbitrator: Address; relayerKey: Hex };
+export type ChainConfig = { rpcUrl: string; lockbox: Address; treasury: Address; arbitrator: Address; relayerKey: Hex; /** Where Coinbase wallets normally live: Base itself. Only read. */ homeRpcUrl?: string };
 export type OnChainDeal = { state: (typeof LOCKBOX_STATES)[number]; deadline: Date };
 
 export type Chain = Awaited<ReturnType<typeof connectChain>>;
@@ -43,6 +45,7 @@ export async function connectChain(c: ChainConfig) {
   const chain = baseSepolia;
   const transport = http(c.rpcUrl, { retryCount: 3 });
   const pub = createPublicClient({ chain, transport, pollingInterval: 1000 });
+  const home = createPublicClient({ chain: base, transport: http(c.homeRpcUrl, { retryCount: 0, timeout: 4000 }) });
   const relayer = createWalletClient({ chain, transport, account: privateKeyToAccount(c.relayerKey) });
   const box = { address: c.lockbox, abi: DealLockboxAbi } as const;
 
@@ -114,6 +117,20 @@ export async function connectChain(c: ChainConfig) {
     isReserved: (a: Address) => roles.some((r) => isAddressEqual(r, a)),
 
     balance: (a: Address) => pub.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [a] }),
+    /**
+     * Will Coinbase charge this wallet to set it up here before it can sign? True for an ordinary
+     * address that Coinbase upgraded on Base (EIP-7702) but not on this network yet, and that
+     * can't cover the fee. We can't see every such wallet, so false means "not that we know".
+     */
+    async needsSetupEth(a: Address): Promise<boolean> {
+      try {
+        const [here, eth] = await Promise.all([pub.getCode({ address: a }), pub.getBalance({ address: a })]);
+        if (here || eth >= SETUP_ETH) return false;
+        return Boolean((await home.getCode({ address: a }))?.startsWith("0xef0100"));
+      } catch {
+        return false; // Only a hint. Never hold up a deal for it.
+      }
+    },
     now: async () => (await pub.getBlock()).timestamp,
 
     /** `after`: a block this read must include, since public nodes can lag behind each other. */

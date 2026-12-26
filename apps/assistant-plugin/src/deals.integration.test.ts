@@ -4,6 +4,7 @@
  *   anvil --fork-url https://sepolia.base.org --port 8573
  *   TEST_DATABASE_URL=… TEST_FORK_URL=http://127.0.0.1:8573 npm test -w @manebra/assistant-plugin
  */
+import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestClient, erc20Abi, hashTypedData, http, keccak256, pad, parseAbi, parseEther, parseErc6492Signature, publicActions, serializeErc6492Signature, walletActions, type Address, type Hex } from "viem";
@@ -25,12 +26,27 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
   let h: Awaited<ReturnType<typeof startHarness>>;
   let chain: Chain;
   let snapshot: Hex;
+  /** Stands in for Base itself: which wallets are upgraded there, and whether it answers. */
+  const upgraded = new Set<string>();
+  const smart = new Set<string>();
+  let homeUp = true;
+  const home = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { id, params } = JSON.parse(body);
+    if (!homeUp) return void res.writeHead(503).end();
+    const code = upgraded.has(String(params[0]).toLowerCase()) ? "0xef01007702cb554e6bfb442cb743a7df23154544a7176c" : smart.has(String(params[0]).toLowerCase()) ? "0x6080" : "0x";
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: code }));
+  });
   const relayerKey = generatePrivateKey();
   const arbitrator = privateKeyToAccount(generatePrivateKey());
   const treasury = privateKeyToAccount(generatePrivateKey()).address;
   const node = createTestClient({ mode: "anvil", chain: baseSepolia, transport: http(fork ?? "http://127.0.0.1:1") }).extend(publicActions).extend(walletActions);
 
   const usdcOf = (a: Address) => node.readContract({ address: chain.usdc, abi: erc20Abi, functionName: "balanceOf", args: [a] });
+  /** What this test locked. The live lockbox may already hold other people's deals. */
+  let already = 0n;
+  const locked = async () => (await usdcOf(LOCKBOX)) - already;
   async function giveUsdc(to: Address, amount: bigint) {
     const abi = parseAbi(["function masterMinter() view returns (address)", "function configureMinter(address,uint256) returns (bool)", "function mint(address,uint256) returns (bool)"]);
     const minter = await node.readContract({ address: chain.usdc, abi, functionName: "masterMinter" });
@@ -132,13 +148,16 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
   const state = async (d: Deal) => (await h.prisma.pluginDeal.findUniqueOrThrow({ where: { offerId: d.id } })).state;
 
   beforeAll(async () => {
-    chain = await connectChain({ rpcUrl: fork!, lockbox: LOCKBOX, treasury, arbitrator: arbitrator.address, relayerKey });
+    await new Promise<void>((r) => home.listen(0, "127.0.0.1", r));
+    const homeRpcUrl = `http://127.0.0.1:${(home.address() as { port: number }).port}`;
+    chain = await connectChain({ homeRpcUrl, rpcUrl: fork!, lockbox: LOCKBOX, treasury, arbitrator: arbitrator.address, relayerKey });
     h = await startHarness(chain);
   });
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     await h.reset();
     snapshot = await node.snapshot();
+    already = await usdcOf(LOCKBOX);
     await node.setBalance({ address: privateKeyToAccount(relayerKey).address, value: parseEther("1") });
   });
   afterEach(async () => {
@@ -146,7 +165,10 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
     await node.revert({ id: snapshot });
     await node.request({ method: "evm_setTime" as any, params: [Date.now()] as any }).catch(() => {});
   });
-  afterAll(() => h?.stop());
+  afterAll(async () => {
+    home.close();
+    await h?.stop();
+  });
 
   for (const [name, make] of [["ordinary wallets", async () => ordinary()], ["new Coinbase wallets", coinbase("1")], ["new Coinbase wallets (v1.1)", coinbase("1.1")], ["new Coinbase wallets that use a passkey", passkey]] as const) {
     it(`takes a deal from payment to payout with ${name}`, async () => {
@@ -158,7 +180,7 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
       expect(await d.shopper.ok()).toMatchObject({ state: "buyer", steps: ["pay"], short: null });
       await d.shopper.approve("pay", d.buyer);
       expect(await usdcOf(d.buyer.address)).toBe(0n);
-      expect(await usdcOf(LOCKBOX)).toBe(391_000_000n);
+      expect(await locked()).toBe(391_000_000n);
       expect((await d.kofi.call("my_mnbr")).agreedDeals[0].payment).toMatch(/money is locked/);
 
       await d.shopper.approve("confirm", d.buyer);
@@ -167,7 +189,7 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
       expect(await usdcOf(d.traveler.address)).toBe(0n);
       await pass(2 * DAY + 60);
       await h.app.settleDue();
-      expect([await usdcOf(d.traveler.address), await usdcOf(treasury), await usdcOf(LOCKBOX)]).toEqual([340_000_000n, 51_000_000n, 0n]);
+      expect([await usdcOf(d.traveler.address), await usdcOf(treasury), await locked()]).toEqual([340_000_000n, 51_000_000n, 0n]);
       expect((await h.prisma.pluginOffer.findUniqueOrThrow({ where: { id: d.id } })).status).toBe("completed");
     });
   }
@@ -206,7 +228,7 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
     await pass(3 * DAY);
     await h.app.settleDue();
     expect(await state(d)).toBe("disputed");
-    expect(await usdcOf(LOCKBOX)).toBe(391_000_000n);
+    expect(await locked()).toBe(391_000_000n);
   });
 
   it("refuses approvals from any other wallet", async () => {
@@ -381,6 +403,30 @@ describe.skipIf(!testDatabase || !fork)("paying for a deal from people's own wal
     await d.kofi.call("cancel", { what: "offer", id: d.id });
     expect(await h.prisma.pluginDeal.count()).toBe(0);
     expect((await d.shopper.api()).body.error).toMatch(/isn't agreed/);
+  });
+
+  it("warns before Coinbase charges to set a wallet up here", async () => {
+    upgraded.clear();
+    homeUp = true;
+    const d = await connected();
+    expect((await d.carrier.ok()).setupEth).toBe(false);
+    // An ordinary Coinbase smart wallet: MNBR sets those up, so there is no fee.
+    smart.add(d.traveler.address.toLowerCase());
+    expect((await d.carrier.ok()).setupEth).toBe(false);
+    for (const w of [d.buyer, d.traveler]) upgraded.add(w.address.toLowerCase());
+    expect((await d.carrier.ok()).setupEth).toBe(true);
+    // Nothing to sign yet, so nothing to warn about.
+    expect((await d.shopper.ok()).setupEth).toBe(false);
+    homeUp = false;
+    expect(await d.carrier.ok()).toMatchObject({ setupEth: false, steps: ["accept"] });
+    homeUp = true;
+    await node.setBalance({ address: d.traveler.address, value: 4_000_000_000_000n });
+    expect((await d.carrier.ok()).setupEth).toBe(true);
+    await node.setBalance({ address: d.traveler.address, value: 5_000_000_000_000n });
+    expect((await d.carrier.ok()).setupEth).toBe(false);
+    await node.setBalance({ address: d.traveler.address, value: 0n });
+    await node.setCode({ address: d.traveler.address, bytecode: "0xef01007702cb554e6bfb442cb743a7df23154544a7176c" });
+    expect((await d.carrier.ok()).setupEth).toBe(false);
   });
 
   it("ends a browser session when its time is up", async () => {

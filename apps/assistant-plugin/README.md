@@ -36,7 +36,8 @@ holds the money until its rules pay the traveler or refund the shopper.
   over the money.
 - Some Coinbase wallets still need a little ETH once. If the wallet is an ordinary address that
   Coinbase upgraded (EIP-7702), Coinbase upgrades it on each new network before it will sign, and
-  charges that wallet about 0.000002 ETH. The page doesn't warn about this yet.
+  charges that wallet about 0.000002 ETH. The page warns people whose wallet is upgraded on Base
+  but not here, and explains the fee to everyone else, since not every such wallet can be spotted.
 - Changing a wallet makes a new deal, so earlier approvals stop working.
 - Works with wallets installed in the browser and with Coinbase Wallet. A Coinbase wallet new
   to the network is created there first, through Coinbase's own factory only.

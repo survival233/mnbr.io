@@ -8,7 +8,7 @@ type Step = "accept" | "pay" | "confirm" | "report" | "claim" | "cancel";
 type View = {
   role: "buyer" | "traveler"; other: string; state: string; item: string; link: string | null; from: string; to: string; departs: string; deliverBy: string;
   itemPrice: string; travelerFee: string; mnbrFee: string; total: string; travelerReceives: string;
-  wallet: string | null; canChangeWallet: boolean; otherConnected: boolean; short: string | null; deadline: string | null; steps: Step[];
+  wallet: string | null; canChangeWallet: boolean; otherConnected: boolean; short: string | null; deadline: string | null; steps: Step[]; setupEth: boolean;
   agreement: string | null; dealId: string | null; lockbox: string; explorer: string; network: string; chainId: number;
 };
 
@@ -92,7 +92,7 @@ async function approve(step: Step) {
     throw new Error("The deal was updated. Check it, then try again.");
   }
   await useNetwork(provider!);
-  say("Check the request in your wallet…");
+  say("Check the request in your wallet… If it asks you to add ETH, close it and don't buy any. This page shows how to get it free.");
   const signature = await provider!.request({ method: "eth_signTypedData_v4", params: [ask.wallet, ask.typedData] });
   say(step === "accept" ? "Saving your approval…" : "Sending it to the lockbox. This can take a minute…");
   await call("/submit", { step, dealId: ask.dealId, until: ask.until, signature });
@@ -155,6 +155,12 @@ const SURE: Partial<Record<Step, (v: View) => string>> = {
   report: () => "Report a problem? The arbitrator will decide who gets the money. You can't undo this.",
 };
 
+const freeEth = (v: View) => [
+  el("p", {}, "Get it free: open ", el("a", { href: "https://portal.cdp.coinbase.com/onchain-tools/faucet", target: "_blank", rel: "noopener noreferrer" }, "Coinbase's faucet"),
+    ", choose Base Sepolia and ETH, and paste your wallet address:"),
+  el("p", {}, el("code", {}, v.wallet ?? "")),
+];
+
 async function run(work: () => Promise<void>) {
   if (busy) return;
   problem = "";
@@ -189,6 +195,10 @@ function render() {
     el("h1", {}, v.item),
     el("p", {}, v.role === "buyer" ? `${v.other} brings it to you.` : `You bring it to ${v.other}.`),
     el("div", { className: "now" }, el("strong", {}, title), el("p", {}, detail)),
+    v.setupEth && !picker && el("div", { className: "now", role: "note" },
+      el("strong", {}, "Your wallet needs a little test ETH first"),
+      el("p", {}, `Coinbase sets up your wallet on ${v.network} once, and charges it a tiny fee. Without test ETH it will ask you to top up. Don't buy ETH.`),
+      ...freeEth(v)),
     problem && el("p", { className: "bad", role: "alert" }, problem),
     busy && el("p", { role: "status" }, busy),
     ...(picker
@@ -212,6 +222,10 @@ function render() {
     v.link && el("p", {}, el("a", { href: v.link, target: "_blank", rel: "noopener noreferrer" }, "See the product")),
     v.wallet && el("p", {}, "Your wallet: ", el("code", {}, v.wallet)),
     v.wallet && v.canChangeWallet && !choosing && button("Use a different wallet", () => { choosing = true; problem = ""; render(); }, "plain"),
+    !v.setupEth && v.steps.length > 0 && el("details", {},
+      el("summary", {}, "Asked for ETH?"),
+      el("p", {}, `Some Coinbase wallets pay a tiny fee once to be set up on ${v.network}. It goes to the network, not to MNBR or ${v.other}. Don't buy ETH for this test.`),
+      ...freeEth(v)),
     v.agreement && el("details", {},
       el("summary", {}, "Full agreement"), el("pre", {}, v.agreement),
       el("p", {}, `Lockbox on ${v.network}: `, el("a", { href: `${v.explorer}/address/${v.lockbox}`, target: "_blank", rel: "noopener noreferrer" }, el("code", {}, v.lockbox))),
