@@ -14,6 +14,7 @@ jobs:
         workspace:
           - "@manebra/api"
           - "@manebra/jobs"
+          - "@manebra/assistant-plugin"
           - "@manebra/dialog"
           - "@manebra/shopper-agent"
           - "@manebra/traveler-agent"
