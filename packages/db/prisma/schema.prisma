@@ -692,3 +692,132 @@ model ProcessedWebhook {
   @@index([receivedAt])
   @@map("processed_webhooks")
 }
+
+// ── Assistant plug-in (apps/assistant-plugin) ────────────────────────────────
+// People who use MNBR from their own AI assistant. Routes are any city to any city.
+// Secrets (sign-in codes, tokens) are stored only as hashes.
+
+model PluginUser {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique @db.VarChar(254)
+  name      String   @db.VarChar(40)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@map("plugin_users")
+}
+
+/// An assistant (Claude, ChatGPT…) that registered itself so people can connect it.
+model PluginClient {
+  id        String   @id @db.VarChar(64)
+  info      Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@map("plugin_clients")
+}
+
+/// One attempt to connect an assistant: email → emailed code → one-time grant code.
+model PluginSignIn {
+  id            String    @id @default(uuid()) @db.Uuid
+  clientId      String    @map("client_id") @db.VarChar(64)
+  redirectUri   String    @map("redirect_uri")
+  state         String?
+  codeChallenge String    @map("code_challenge") @db.VarChar(128)
+  browserHash   String    @map("browser_hash") @db.Char(64)
+  email         String?   @db.VarChar(254)
+  codeHash      String?   @map("code_hash") @db.Char(64)
+  codeSentAt    DateTime? @map("code_sent_at") @db.Timestamptz()
+  codesSent     Int       @default(0) @map("codes_sent")
+  attempts      Int       @default(0)
+  userId        String?   @map("user_id") @db.Uuid
+  grantHash     String?   @unique @map("grant_hash") @db.Char(64)
+  grantedAt     DateTime? @map("granted_at") @db.Timestamptz()
+  redeemedAt    DateTime? @map("redeemed_at") @db.Timestamptz()
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([email, codeSentAt])
+  @@index([createdAt])
+  @@map("plugin_sign_ins")
+}
+
+model PluginToken {
+  hash      String    @id @db.Char(64)
+  kind      String    @db.VarChar(8) // access | refresh
+  signInId  String    @map("sign_in_id") @db.Uuid // revoking a connection revokes all of these
+  userId    String    @map("user_id") @db.Uuid
+  clientId  String    @map("client_id") @db.VarChar(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  usedAt    DateTime? @map("used_at") @db.Timestamptz() // refresh tokens work once
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([signInId])
+  @@index([expiresAt])
+  @@map("plugin_tokens")
+}
+
+model PluginTrip {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  fromCity    String   @map("from_city") @db.VarChar(80)
+  fromCountry String   @map("from_country") @db.Char(2)
+  fromMetro   String   @map("from_metro") @db.VarChar(100)
+  toCity      String   @map("to_city") @db.VarChar(80)
+  toCountry   String   @map("to_country") @db.Char(2)
+  toMetro     String   @map("to_metro") @db.VarChar(100)
+  departOn    DateTime @map("depart_on") @db.Date
+  spareKg     Int      @map("spare_kg")
+  status      String   @default("open") @db.VarChar(16) // open | closed
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([userId, status])
+  @@index([status, toMetro, fromCountry, departOn])
+  @@map("plugin_trips")
+}
+
+model PluginRequest {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  item          String   @db.VarChar(200)
+  itemUrl       String?  @map("item_url") @db.VarChar(2000)
+  category      String   @db.VarChar(40)
+  itemCostCents Int      @map("item_cost_cents")
+  weightKg      Int      @map("weight_kg")
+  buyCity       String?  @map("buy_city") @db.VarChar(80)
+  buyCountry    String   @map("buy_country") @db.Char(2)
+  buyMetro      String?  @map("buy_metro") @db.VarChar(100)
+  toCity        String   @map("to_city") @db.VarChar(80)
+  toCountry     String   @map("to_country") @db.Char(2)
+  toMetro       String   @map("to_metro") @db.VarChar(100)
+  needBy        DateTime @map("need_by") @db.Date
+  status        String   @default("open") @db.VarChar(16) // open | agreed | closed
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([userId, status])
+  @@index([status, toMetro, buyCountry, needBy])
+  @@map("plugin_requests")
+}
+
+/// Terms never change after an offer is made: a counter-offer is a new row.
+model PluginOffer {
+  id               String    @id @default(uuid()) @db.Uuid
+  requestId        String    @map("request_id") @db.Uuid
+  tripId           String    @map("trip_id") @db.Uuid
+  shopperId        String    @map("shopper_id") @db.Uuid
+  travelerId       String    @map("traveler_id") @db.Uuid
+  proposedBy       String    @map("proposed_by") @db.Uuid
+  itemCostCents    Int       @map("item_cost_cents")
+  travelerFeeCents Int       @map("traveler_fee_cents")
+  mnbrFeeCents     Int       @map("mnbr_fee_cents")
+  totalCents       Int       @map("total_cents")
+  deliverBy        DateTime  @map("deliver_by") @db.Date
+  // pending | agreed | declined | withdrawn | replaced | canceled
+  status           String    @default("pending") @db.VarChar(16)
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz()
+  agreedAt         DateTime? @map("agreed_at") @db.Timestamptz()
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([requestId, status])
+  @@index([tripId, status])
+  @@index([shopperId, createdAt])
+  @@index([travelerId, createdAt])
+  @@map("plugin_offers")
+}
