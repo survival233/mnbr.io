@@ -7,7 +7,7 @@ import { expect } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Chain } from "./chain";
+import type { Chain } from "./payments/chain";
 
 export const testDatabase = process.env.TEST_DATABASE_URL?.trim();
 if (testDatabase && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(testDatabase).hostname)) {
@@ -24,7 +24,7 @@ export const LAPTOP = {
 export const TRIP = { fromCity: "Newark", fromCountry: "US", toCity: "Tema", toCountry: "GH", departOn: inDays(5), spareKg: 10 };
 export const terms = { travelerFeeUsd: 40, deliverBy: inDays(8) };
 
-export async function startHarness(chain?: Chain) {
+export async function startHarness(chains?: Chain[]) {
   process.env.DATABASE_URL = testDatabase;
   const { prisma } = await import("@manebra/db");
   const { createApp } = await import("./app");
@@ -34,7 +34,7 @@ export async function startHarness(chain?: Chain) {
   await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
   const origin = `http://localhost:${(http.address() as { port: number }).port}`;
   // Tests share one address; pretend each request came through a proxy from its own.
-  const app = createApp({ publicUrl: new URL(origin), sendCode: async (e, c) => void codes.set(e, c), proxies: 1, chain });
+  const app = createApp({ publicUrl: new URL(origin), sendCode: async (e, c) => void codes.set(e, c), proxies: 1, chains });
   let n = 0;
   http.on("request", (req, res) => {
     req.headers["x-forwarded-for"] ??= `10.0.${(n >> 8) & 255}.${n++ & 255}`;

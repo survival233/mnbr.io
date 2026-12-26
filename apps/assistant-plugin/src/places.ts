@@ -1,8 +1,8 @@
 /** Places and dates as assistants send them. Any city in any country. */
 import { AIRPORTS, placeMetro } from "@manebra/geo";
+import { addDays, DAY, fromDay, Refused } from "./common";
 
-/** The caller did something that isn't allowed. The message is shown to them. */
-export class Refused extends Error {}
+export { addDays, fromDay, Refused };
 
 export type Place = { city: string; country: string; metro: string };
 
@@ -40,7 +40,6 @@ export function toPlace(rawCity: string, rawCountry: string): Place {
   return { city, country, metro: `${slug}_${country.toLowerCase()}` };
 }
 
-const DAY = 86_400_000;
 
 /** YYYY-MM-DD → UTC midnight, the way date columns store it. */
 export function toDay(raw: string, label: string): Date {
@@ -51,9 +50,5 @@ export function toDay(raw: string, label: string): Date {
   return d;
 }
 
-export const fromDay = (d: Date) => d.toISOString().slice(0, 10);
-
 /** The earliest day that is still "today" somewhere in the world. */
 export const earliestToday = (now = Date.now()) => new Date(Math.floor((now - DAY / 2) / DAY) * DAY);
-
-export const addDays = (d: Date, days: number) => new Date(d.getTime() + days * DAY);

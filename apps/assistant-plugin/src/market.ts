@@ -4,8 +4,10 @@
  *
  * Every function takes the signed-in person's id, and only ever changes what is theirs.
  */
-import { prisma, type PluginDeal, type PluginOffer, type PluginRequest, type PluginTrip, type Prisma } from "@manebra/db";
+import { prisma, type PluginOffer, type PluginRequest, type PluginTrip, type Prisma } from "@manebra/db";
 import { computeFees, formatUsd } from "@manebra/shared";
+import type { Agreements } from "./payments/deals";
+import { describePayment, dropUnpaid, paymentsFor, type Payment } from "./payments/status";
 import { addDays, earliestToday, fromDay, Refused, toCountry, toDay, toPlace } from "./places";
 
 type Tx = Prisma.TransactionClient;
@@ -263,11 +265,9 @@ export async function cancel(userId: string, a: { what: "trip" | "request" | "of
         await tx.pluginOffer.update({ where: { id: offer.id }, data: { status: "withdrawn" } });
       } else if (offer.status === "agreed") {
         // The money's state decides. Once it is locked, only the lockbox's own steps can end the deal.
-        const deal = await tx.pluginDeal.findUnique({ where: { offerId: offer.id } });
-        if (deal && !["wallets", "traveler", "buyer"].includes(deal.state)) {
+        if (!(await dropUnpaid(tx, offer.id))) {
           throw new Refused("The money for this deal is already locked or on its way. Use the deal page: the traveler can cancel there, which refunds the shopper.");
         }
-        await tx.pluginDeal.deleteMany({ where: { offerId: offer.id } });
         await tx.pluginOffer.update({ where: { id: offer.id }, data: { status: "canceled" } });
         await tx.pluginRequest.updateMany({ where: { id: offer.requestId, status: "agreed" }, data: { status: "open" } });
       } else {
@@ -310,14 +310,14 @@ export async function overview(userId: string) {
       orderBy: { createdAt: "desc" }, take: 60,
     }),
   ]);
-  const [reqs, trs, names, deals] = await Promise.all([
+  const [reqs, trs, names, payments] = await Promise.all([
     prisma.pluginRequest.findMany({ where: { id: { in: offers.map((o) => o.requestId) } } }),
     prisma.pluginTrip.findMany({ where: { id: { in: offers.map((o) => o.tripId) } } }),
     namesOf(offers.flatMap((o) => [o.shopperId, o.travelerId])),
-    prisma.pluginDeal.findMany({ where: { offerId: { in: offers.map((o) => o.id) } } }),
+    paymentsFor(offers.map((o) => o.id)),
   ]);
   const view = (o: PluginOffer) =>
-    offerView(o, userId, reqs.find((r) => r.id === o.requestId)!, trs.find((t) => t.id === o.tripId)!, names, deals.find((d) => d.offerId === o.id));
+    offerView(o, userId, reqs.find((r) => r.id === o.requestId)!, trs.find((t) => t.id === o.tripId)!, names, payments.get(o.id));
   const pending = offers.filter((o) => o.status === "pending");
   return {
     name: me.name,
@@ -345,21 +345,7 @@ const requestView = (r: PluginRequest) => ({
   buyIn: r.buyCity ? `${r.buyCity}, ${r.buyCountry}` : r.buyCountry, deliverTo: `${r.toCity}, ${r.toCountry}`, neededBy: fromDay(r.needBy),
 });
 
-/** Where the money is, in words an assistant can pass on. */
-const MONEY: Record<string, string> = {
-  wallets: "Not paid. Both people need to connect their own wallet on the deal page.",
-  traveler: "Not paid. The traveler needs to approve the deal on the deal page.",
-  buyer: "Not paid. The shopper needs to pay on the deal page.",
-  sending: "The shopper's payment is on its way. Don't buy the item yet.",
-  funded: "The shopper's money is locked. The traveler can buy and bring the item.",
-  claimed: "The traveler says it was delivered. The shopper should confirm or report a problem on the deal page.",
-  confirmed: "The shopper confirmed delivery. The traveler is paid after the problem window.",
-  disputed: "The shopper reported a problem. The arbitrator is deciding.",
-  paid: "Finished. The traveler was paid.",
-  refunded: "Finished. The shopper was refunded.",
-};
-
-function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, names: Map<string, string>, deal?: PluginDeal) {
+function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, names: Map<string, string>, paid?: Payment) {
   const shopping = o.shopperId === me;
   return {
     offerId: o.id, status: o.status, yourRole: shopping ? "shopper" : "traveler",
@@ -371,11 +357,40 @@ function offerView(o: PluginOffer, me: string, r: PluginRequest, t: PluginTrip, 
     },
     travelerReceives: formatUsd(o.itemCostCents + o.travelerFeeCents),
     ...(o.status === "pending" ? { answerBefore: o.expiresAt.toISOString() } : {}),
-    ...(["agreed", "completed", "refunded"].includes(o.status) ? payment(o, deal) : {}),
+    ...(["agreed", "completed", "refunded"].includes(o.status) ? payment(o, paid) : {}),
   };
 }
 
-function payment(o: PluginOffer, deal?: PluginDeal) {
+function payment(o: PluginOffer, paid?: Payment) {
   if (!dealUrl) return { payment: "No money has moved. Paying through MNBR isn't available yet: don't buy the item or send money." };
-  return { payment: MONEY[deal?.state ?? "wallets"], dealPage: dealUrl(o.id) };
+  return { ...describePayment(paid), dealPage: dealUrl(o.id) };
 }
+
+/** The only way payments reach the marketplace: the agreed terms, held still, and word of the end. */
+export const agreements: Agreements = {
+  async hold(userId, id, work) {
+    const found = await prisma.pluginOffer.findFirst({ where: { id, OR: [{ shopperId: userId }, { travelerId: userId }] } });
+    if (!found) throw new Refused("That deal doesn't exist or isn't yours.");
+    return prisma.$transaction(async (tx) => {
+      // The same lock cancel() takes, so a deal can't be called off in the middle of a payment.
+      await tx.$queryRaw`SELECT 1 FROM plugin_requests WHERE id = ${found.requestId}::uuid FOR UPDATE`;
+      const [o, r, t, names] = await Promise.all([
+        tx.pluginOffer.findUniqueOrThrow({ where: { id } }),
+        tx.pluginRequest.findUniqueOrThrow({ where: { id: found.requestId } }),
+        tx.pluginTrip.findUniqueOrThrow({ where: { id: found.tripId } }),
+        namesOf([found.shopperId, found.travelerId], tx),
+      ]);
+      if (!["agreed", "completed", "refunded"].includes(o.status)) throw new Refused("This deal isn't agreed, so there is nothing to pay.");
+      const person = (who: string) => ({ id: who, name: names.get(who)! });
+      return work(tx, {
+        id, buyer: person(o.shopperId), traveler: person(o.travelerId), open: o.status === "agreed",
+        item: r.item, link: r.itemUrl, from: `${t.fromCity}, ${t.fromCountry}`, to: `${t.toCity}, ${t.toCountry}`, departs: t.departOn,
+        deliverTo: `${r.toCity}, ${r.toCountry}`, deliverBy: o.deliverBy,
+        itemCostCents: o.itemCostCents, travelerFeeCents: o.travelerFeeCents, mnbrFeeCents: o.mnbrFeeCents, totalCents: o.totalCents,
+      });
+    });
+  },
+  async finished(tx, id, outcome) {
+    await tx.pluginOffer.updateMany({ where: { id, status: "agreed" }, data: { status: outcome === "paid" ? "completed" : "refunded" } });
+  },
+};

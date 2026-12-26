@@ -828,14 +828,23 @@ model PluginDeal {
   offerId            String    @id @map("offer_id") @db.Uuid
   buyerWallet        String?   @map("buyer_wallet") @db.VarChar(42)
   travelerWallet     String?   @map("traveler_wallet") @db.VarChar(42)
-  // Set together once both wallets are known. Amounts and times are decimal strings.
+  /// Networks each person can use (keys in the plug-in's networks.ts).
+  buyerNetworks      String[]  @default([]) @map("buyer_networks")
+  travelerNetworks   String[]  @default([]) @map("traveler_networks")
+  // Set together once both wallets are known and share a network. Amounts and times are decimal strings.
+  /// The one network this deal is paid, settled and refunded on.
+  network            String?   @db.VarChar(16)
   dealId             String?   @unique @map("deal_id") @db.VarChar(66)
   terms              Json?
   agreement          String?
   travelerSignature  String?   @map("traveler_signature")
-  // wallets | traveler | buyer | sending | funded | claimed | confirmed | disputed | paid | refunded
+  // wallets | traveler | buyer | sending | securing | funded | claimed | confirmed | disputed | paying | refunding | paid | refunded
   state              String    @default("wallets") @db.VarChar(16)
-  /// While sending: when the buyer's payment approval stops working.
+  /// How many new wallets MNBR has paid to set up for this deal.
+  walletSetups       Int       @default(0) @map("wallet_setups")
+  /// The deal's latest transaction sent by MNBR.
+  lastTx             String?   @map("last_tx") @db.VarChar(66)
+  /// Once sending: when the buyer's payment approval stops working.
   sendingUntil       DateTime? @map("sending_until") @db.Timestamptz()
   /// While the money is locked: when the current step's time runs out.
   deadline           DateTime? @db.Timestamptz()

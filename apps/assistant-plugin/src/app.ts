@@ -7,11 +7,11 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { assets } from "./assets";
 import { createAuth } from "./auth";
-import type { Chain } from "./chain";
-import { createDeals, type Step } from "./deals";
 import type { SendCode } from "./email";
-import { setDealUrl } from "./market";
+import { agreements, setDealUrl } from "./market";
 import { codePage, dealPage, emailPage, messagePage } from "./pages";
+import type { Chain } from "./payments/chain";
+import { createDeals, type Step } from "./payments/deals";
 import { Refused } from "./places";
 import { buildServer } from "./tools";
 
@@ -21,8 +21,8 @@ export type AppOptions = {
   sendCode: SendCode;
   /** How many proxies sit in front, so limits apply to the real caller. */
   proxies?: number;
-  /** The lockbox deals are paid through. Without it, people can agree deals but not pay. */
-  chain?: Chain;
+  /** The networks deals can be paid on. Without any, people can agree deals but not pay. */
+  chains?: Chain[];
 };
 
 const SESSION = "mnbr_session";
@@ -31,10 +31,10 @@ const cookie = (req: Request, name: string) => (req.headers.cookie ?? "").split(
 
 const cookieName = (flow: string) => `mnbr_${flow}`;
 
-export function createApp({ publicUrl, sendCode, proxies = 0, chain }: AppOptions) {
+export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: AppOptions) {
   const resource = new URL("/mcp", publicUrl);
   const secure = publicUrl.protocol === "https:";
-  const deals = chain ? createDeals(chain) : null;
+  const deals = chains.length ? createDeals(chains, agreements) : null;
   setDealUrl(deals ? (id) => new URL(`/deal/${id}`, publicUrl).href : null);
   /** Only the browser that opened a sign-in can finish it. */
   const remember = (res: Response, flow: string, browser: string) =>
@@ -149,7 +149,9 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chain }: AppOption
       return s;
     };
     app.get("/api/deal/:id", calls, api((u, id) => deals.view(u, id)));
-    app.post("/api/deal/:id/wallet", calls, api((u, id, req) => deals.connectWallet(u, id, text(req, "address"))));
+    app.post("/api/deal/:id/wallet", calls, api((u, id, req) => deals.connectWallet(u, id, {
+      address: text(req, "address"), networks: Array.isArray(req.body?.networks) ? req.body.networks.slice(0, 20).map(String) : [],
+    })));
     app.post("/api/deal/:id/prepare", calls, api((u, id, req) => deals.prepare(u, id, step(req))));
     app.post("/api/deal/:id/submit", calls, api((u, id, req) =>
       deals.submit(u, id, { step: step(req), dealId: text(req, "dealId"), until: text(req, "until"), signature: text(req, "signature") })));
