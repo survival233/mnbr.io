@@ -9,12 +9,16 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@base-org/account": "^2.6.0",
     "@manebra/db": "*",
     "@manebra/geo": "*",
+    "@manebra/settlement": "*",
     "@manebra/shared": "*",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "esbuild": "^0.21.5",
     "express": "^5.2.1",
     "express-rate-limit": "^8.0.0",
+    "viem": "^2.31.7",
     "zod": "^3.25.0"
   },
   "devDependencies": {

@@ -5,9 +5,13 @@ import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { assets } from "./assets";
 import { createAuth } from "./auth";
+import type { Chain } from "./chain";
+import { createDeals, type Step } from "./deals";
 import type { SendCode } from "./email";
-import { codePage, emailPage, messagePage } from "./pages";
+import { setDealUrl } from "./market";
+import { codePage, dealPage, emailPage, messagePage } from "./pages";
 import { Refused } from "./places";
 import { buildServer } from "./tools";
 
@@ -17,19 +21,29 @@ export type AppOptions = {
   sendCode: SendCode;
   /** How many proxies sit in front, so limits apply to the real caller. */
   proxies?: number;
+  /** The lockbox deals are paid through. Without it, people can agree deals but not pay. */
+  chain?: Chain;
 };
+
+const SESSION = "mnbr_session";
+const STEPS: Step[] = ["accept", "pay", "confirm", "report", "claim", "cancel"];
+const cookie = (req: Request, name: string) => (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
 
 const cookieName = (flow: string) => `mnbr_${flow}`;
 
-export function createApp({ publicUrl, sendCode, proxies = 0 }: AppOptions) {
+export function createApp({ publicUrl, sendCode, proxies = 0, chain }: AppOptions) {
   const resource = new URL("/mcp", publicUrl);
   const secure = publicUrl.protocol === "https:";
+  const deals = chain ? createDeals(chain) : null;
+  setDealUrl(deals ? (id) => new URL(`/deal/${id}`, publicUrl).href : null);
+  /** Only the browser that opened a sign-in can finish it. */
+  const remember = (res: Response, flow: string, browser: string) =>
+    res.cookie(cookieName(flow), browser, { httpOnly: true, sameSite: "lax", secure, path: "/signin", maxAge: 20 * 60_000 });
   const auth = createAuth({
     resource,
     sendCode,
     showStart(res, signIn, client, browser) {
-      // Only the browser that opened this sign-in can finish it.
-      res.cookie(cookieName(signIn.id), browser, { httpOnly: true, sameSite: "lax", secure, path: "/signin", maxAge: 20 * 60_000 });
+      remember(res, signIn.id, browser);
       emailPage(res, signIn, client);
     },
   });
@@ -54,7 +68,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0 }: AppOptions) {
     async (req: Request, res: Response) => {
       try {
         const flow = field(req, "flow");
-        const browser = (req.headers.cookie ?? "").split(/;\s*/).find((c) => c.startsWith(`${cookieName(flow)}=`))?.slice(cookieName(flow).length + 1);
+        const browser = cookie(req, cookieName(flow));
         await work(req, res, { ...(await auth.current(flow, browser)), browser: browser! });
       } catch (e) {
         if (e instanceof Refused) return messagePage(res, 400, "Sign-in stopped", e.message);
@@ -74,9 +88,10 @@ export function createApp({ publicUrl, sendCode, proxies = 0 }: AppOptions) {
   }));
   pages.post("/code", step(async (req, res, { signIn, browser }) => {
     try {
-      const back = await auth.finish(signIn, browser, field(req, "code"), field(req, "name"));
+      const { to, session } = await auth.finish(signIn, browser, field(req, "code"), field(req, "name"));
       res.clearCookie(cookieName(signIn.id), { path: "/signin" });
-      res.set("cache-control", "no-store").redirect(303, back);
+      if (session) res.cookie(SESSION, session, { httpOnly: true, sameSite: "lax", secure, path: "/", maxAge: 12 * 3600_000 });
+      res.set("cache-control", "no-store").redirect(303, to);
     } catch (e) {
       if (!(e instanceof Refused)) throw e;
       codePage(res, signIn, signIn.email ?? "your email", e.message);
@@ -87,6 +102,63 @@ export function createApp({ publicUrl, sendCode, proxies = 0 }: AppOptions) {
     res.redirect(303, await auth.deny(signIn));
   }));
   app.use("/signin", pages);
+
+  // ── the deal page, where people approve in their own wallet ─────────────────
+  if (deals) {
+    const calls = rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: true, legacyHeaders: false, message: { error: "Too many tries. Wait a minute." } });
+    const starts = rateLimit({
+      windowMs: 15 * 60_000, limit: 60, standardHeaders: true, legacyHeaders: false,
+      handler: (_req, res) => messagePage(res, 429, "Too many tries", "Wait 15 minutes, then try again."),
+    });
+    const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+    app.get("/deal/:id", starts, async (req, res) => {
+      const id = String(req.params.id);
+      if (!ID.test(id)) return messagePage(res, 404, "Not found", "Check the link your assistant gave you.");
+      if (await auth.sessionUser(cookie(req, SESSION))) return dealPage(res);
+      const { signIn, browser } = await auth.startWeb(`/deal/${id}`);
+      remember(res, signIn.id, browser);
+      emailPage(res, signIn, null);
+    });
+    app.get("/assets/:name", async (req, res) => {
+      const file = (await assets()).get(String(req.params.name));
+      if (!file) return void res.sendStatus(404);
+      res.set({ "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }).send(file);
+    });
+
+    const api = (work: (user: string, id: string, req: Request) => Promise<unknown>) => async (req: Request, res: Response) => {
+      res.set("cache-control", "no-store");
+      try {
+        // Browsers always say where a POST came from; another site can't act for the person.
+        if (req.method === "POST" && req.headers.origin !== publicUrl.origin) return void res.status(403).json({ error: "Open the deal page again." });
+        const user = await auth.sessionUser(cookie(req, SESSION));
+        if (!user) return void res.status(401).json({ error: "Sign in again." });
+        const id = String(req.params.id);
+        if (!ID.test(id)) throw new Refused("That deal doesn't exist or isn't yours.");
+        res.json((await work(user, id, req)) ?? {});
+      } catch (e) {
+        if (e instanceof Refused) return void res.status(400).json({ error: e.message });
+        console.error("[mnbr-plugin] deal step failed:", e instanceof Error ? e.message.split("\n")[0] : e);
+        res.status(500).json({ error: "MNBR had a problem. Reload the page to see where the deal stands before trying again." });
+      }
+    };
+    const text = (req: Request, name: string) => (typeof req.body?.[name] === "string" ? (req.body[name] as string) : "");
+    const step = (req: Request): Step => {
+      const s = STEPS.find((x) => x === text(req, "step"));
+      if (!s) throw new Refused("That step doesn't exist.");
+      return s;
+    };
+    app.get("/api/deal/:id", calls, api((u, id) => deals.view(u, id)));
+    app.post("/api/deal/:id/wallet", calls, api((u, id, req) => deals.connectWallet(u, id, text(req, "address"))));
+    app.post("/api/deal/:id/prepare", calls, api((u, id, req) => deals.prepare(u, id, step(req))));
+    app.post("/api/deal/:id/submit", calls, api((u, id, req) =>
+      deals.submit(u, id, { step: step(req), dealId: text(req, "dealId"), until: text(req, "until"), signature: text(req, "signature") })));
+    app.post("/signout", calls, async (req, res) => {
+      const session = cookie(req, SESSION);
+      if (session && req.headers.origin === publicUrl.origin) await auth.endSession(session);
+      res.clearCookie(SESSION, { path: "/" }).json({});
+    });
+  }
 
   // ── the address assistants use ─────────────────────────────────────────────
   const signedIn = requireBearerAuth({ verifier: auth.provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource) });
@@ -109,5 +181,5 @@ export function createApp({ publicUrl, sendCode, proxies = 0 }: AppOptions) {
   });
   app.all("/mcp", signedIn, (_req, res) => void res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
 
-  return app;
+  return Object.assign(app, { settleDue: async () => deals?.settleDue() });
 }
