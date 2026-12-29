@@ -58,6 +58,14 @@ describe.skipIf(!url)("postgres integration", () => {
     }
   });
 
+  it("saves chats holding text Postgres would refuse, keeping everything else", async () => {
+    const cut = "deal \u{1F9F3}".slice(0, -1); // an emoji cut in half
+    await db.kvPutMany("it_chat", [{ key: "a", value: { text: cut, zero: "a\0b" } }, { key: "b", value: { text: "Accra \u{1F9F3} é" } }]);
+    const rows = Object.fromEntries((await db.kvLoad("it_chat")).map((r) => [r.key, r.value]));
+    expect(rows).toEqual({ a: { text: "deal \ufffd", zero: "ab" }, b: { text: "Accra \u{1F9F3} é" } });
+    for (const k of ["a", "b"]) await db.kvDelete("it_chat", k);
+  });
+
   it("commits state and event together, and round-trips the payload", async () => {
     const payload = { text: "Accra \u{1F9F3} 'q' \"dq\"", n: 1.5, nil: null, nested: [{ a: true }] };
     await db.withOutbox(async ({ emit, tx }) => {

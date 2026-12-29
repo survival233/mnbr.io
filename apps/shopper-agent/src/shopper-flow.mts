@@ -3108,7 +3108,7 @@ async function handleInboundInner(
     }
     case "await_handover_done": {
       if (!/^(done|delivered|complete|yes)\b/i.test(text.trim())) {
-        await reply(s, `Whenever you’ve got the item, text done. Your code is still ${s.handoverCode}.`);
+        await reply(s, `Whenever you’ve got the item, text done. ${s.handoverCode ? `Your code is still ${s.handoverCode}.` : "Your code is in the text I sent when you paid."}`);
         return;
       }
       try {

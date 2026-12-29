@@ -19,6 +19,10 @@ export function kvConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
+/** Postgres refuses a zero byte or half an emoji (text cut in the middle), which would lose the whole save. */
+const toJson = (value: unknown) =>
+  JSON.stringify(value ?? null, (_, v) => (typeof v === "string" ? v.replace(/\0/g, "").replace(/\p{Surrogate}/gu, "\ufffd") : v));
+
 let ensured = false;
 async function kvEnsure(): Promise<void> {
   if (ensured) return;
@@ -58,7 +62,7 @@ export async function kvPut(namespace: string, key: string, value: unknown): Pro
      DO UPDATE SET "value" = EXCLUDED."value", "updated_at" = CURRENT_TIMESTAMP`,
     namespace,
     key,
-    JSON.stringify(value ?? null),
+    toJson(value),
   );
 }
 
@@ -80,7 +84,7 @@ export async function kvPutMany(
          DO UPDATE SET "value" = EXCLUDED."value", "updated_at" = CURRENT_TIMESTAMP`,
         namespace,
         e.key,
-        JSON.stringify(e.value ?? null),
+        toJson(e.value),
       ),
     ),
   );
