@@ -11,6 +11,7 @@ export {
   getOpenOfferForTraveler,
   getActiveOfferForTraveler,
   acceptOfferIfOpen,
+  moveOffer,
   expireStaleMarketplaceOffers,
   upsertLiveTrip,
   listLiveTrips,

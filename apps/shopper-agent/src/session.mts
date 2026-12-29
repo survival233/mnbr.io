@@ -63,6 +63,8 @@ export type Session = {
   deadline?: Date;
   /** Shopper-stated traveler earnings (cents). Never default to $30. */
   maxFeeCents?: number;
+  /** A traveler asked for a higher fee than `before`. Agreeing covers only that traveler. */
+  feeAsk?: { offerId: string; cents: number; before: number; answered?: boolean };
   /** True after one earnings re-ask with no number. */
   earningsReasked?: boolean;
   category?: string;
@@ -206,6 +208,7 @@ export function resetSession(s: Session) {
   s.deliveryCity = lastHandoverCity;
   s.deadline = undefined;
   s.maxFeeCents = undefined;
+  s.feeAsk = undefined;
   s.earningsReasked = undefined;
   s.category = undefined;
   s.listings = undefined;

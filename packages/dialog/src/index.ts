@@ -11,7 +11,7 @@ export {
 export type { PendingParse } from "./classify";
 export type { ClassifiedTurn, DialogPendingSlot, DialogSession, StayMemory, TurnAct } from "./types";
 export { persistBeforeAsk } from "./persist";
-export { parseDate, parseUsdCents, categoryOf } from "./parse";
+export { parseDate, parseUsdCents, parseFeeAsk, type FeeAsk, categoryOf } from "./parse";
 export { parseItem, parseMerchant, parseMerchantName, parseMerchantNames, parseCartQty, parseCountedItem, extractProductUrl } from "./item";
 export type { MerchantSlug } from "./item";
 export { fuzzyMatchIndex } from "./fuzzy";
