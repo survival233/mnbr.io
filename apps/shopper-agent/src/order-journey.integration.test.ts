@@ -72,7 +72,7 @@ describe.skipIf(!integrationEnabled)("an order paid in USDC", () => {
       selected: { listingId: "t:1", productTitle: "Book", storeName: "Test", priceCents: 1000, taxCents: 0, includesTax: true },
     });
     await db.writeOffer({
-      id: offerId, travelerId: T.phone, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1783,
+      id: offerId, travelerId: T.phone, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1725,
       needBy: null, destinationCity: "Accra", bidId: offerId, escrowId: "", handoverCode: "", status: "offered",
       shopperKey: S.phone, shopperChatId: S.chatId, notifiedShopper: false, notifiedTraveler: true, notifiedTravelerFunded: false,
     });
@@ -119,7 +119,7 @@ describe.skipIf(!integrationEnabled)("an order paid in USDC", () => {
     const first = codeIn((await o.news()).shopper);
     const code = codeIn(await o.shopper("code")); // replaces the first
     if (first !== code) expect(await o.traveler(first)).toMatch(/4 tries left/);
-    expect(await o.traveler(`it's ${code}`)).toMatch(/\$15\.50.*48 hours/);
+    expect(await o.traveler(`it's ${code}`)).toMatch(/\$15\.00.*48 hours/);
     expect((await o.bid()).status).toBe("delivered");
     expect((await o.news()).shopper).toMatch(/text PROBLEM within 48 hours/);
     expect(await o.news()).toEqual({ shopper: "", traveler: "" }); // once each
@@ -129,7 +129,7 @@ describe.skipIf(!integrationEnabled)("an order paid in USDC", () => {
     expect(await env.server.onReleaseScheduled((await o.bid()).id)).toBe("released");
     const last = await o.news();
     expect(last.shopper).toMatch(/has been paid/);
-    expect(last.traveler).toMatch(/paid \$15\.50/);
+    expect(last.traveler).toMatch(/paid \$15\.00/);
     expect((await env.db.getOffer(o.offerId))?.status).toBe("released");
     expect(buy).not.toHaveBeenCalled();
   }, 60_000);
@@ -166,8 +166,8 @@ describe.skipIf(!integrationEnabled)("an order paid in USDC", () => {
     const before = await o.balance();
     const { appRouter } = await import("../../api/src/server/routers/_app.js");
     await appRouter.createCaller({ prisma: env.db.prisma, userId: env.adminId }).disputes.resolveRefund({ bidId: bid.id, disputeId: bid.disputes[0]!.id, notes: "" });
-    expect((await o.balance()) - before).toBe(1783);
-    expect((await o.news()).shopper).toMatch(/Refunded: \$17\.83/);
+    expect((await o.balance()) - before).toBe(1725);
+    expect((await o.news()).shopper).toMatch(/Refunded: \$17\.25/);
   }, 60_000);
 
   it("lets a traveler who cannot deliver report it, and carries on if the order stands", async () => {

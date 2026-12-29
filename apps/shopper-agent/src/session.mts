@@ -1,3 +1,4 @@
+import { hidePrivateLinks } from "@manebra/shared";
 import type { ProductListing } from "@manebra/catalog";
 import type { StayMemory } from "@manebra/dialog";
 import { loadSessionsInto, schedulePersist, persistNow } from "./session-store.mts";
@@ -16,6 +17,7 @@ export type Step =
   | "await_traveler"
   | "await_brief_confirm"
   | "await_traveler_decision"
+  | "await_quantity"
   | "await_pay_confirm"
   | "await_handover_done"
   | "done";
@@ -68,6 +70,8 @@ export type Session = {
   selected?: ProductListing;
   /** Persisted SKU + qty. Recap reads this, not leftover chat. */
   cart?: { listingId: string; qty: number };
+  /** How many they asked for, before picking one: "10 iPhones". */
+  asked?: { quantity: number; item: string };
   /** Hash of the shown recap. Confirm must match this. */
   recapHash?: string;
   /** “from Amazon” filter for searchProducts. Not catalog geo. */
@@ -105,6 +109,8 @@ export type Session = {
   payAskedAt?: number;
   /** Being paid in USDC (usdc-pay.mts). Set once a traveler agrees. */
   usdcOrder?: import("./usdc-pay.mts").UsdcOrder;
+  /** Being paid on the deal page (page-pay.mts). Set once a traveler agrees. */
+  pageOrder?: import("./page-pay.mts").PageOrder;
   /** Bid the shopper was asked to describe a problem with (paid-orders.mts). */
   problemAsk?: string;
   /** Multimodal cognition: persona, episodic memory, pending product confirm. */
@@ -205,6 +211,7 @@ export function resetSession(s: Session) {
   s.listings = undefined;
   s.selected = undefined;
   s.cart = undefined;
+  s.asked = undefined;
   s.recapHash = undefined;
   s.merchantFilter = undefined;
   s.funded = undefined;
@@ -227,6 +234,7 @@ export function resetSession(s: Session) {
   s.walletRetryAt = undefined;
   s.payAskedAt = undefined;
   s.usdcOrder = undefined;
+  s.pageOrder = undefined;
   s.stay = { openedAt: Date.now() };
   // Keep long-horizon persona/memory; clear only in-flight confirm.
   if (s.cognition) {
@@ -248,7 +256,7 @@ export function persistSessionsNow() {
 }
 
 export function appendDialogTurn(s: Session, role: "user" | "assistant", text: string): void {
-  const line = text.trim().slice(0, 400);
+  const line = hidePrivateLinks(text).trim().slice(0, 400);
   if (!line) return;
   s.turns = [...(s.turns ?? []), { role, text: line }].slice(-8);
   s.updatedAt = Date.now();

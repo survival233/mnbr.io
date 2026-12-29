@@ -1,7 +1,7 @@
-import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, storedHandoverCode } from "@manebra/shared";
+import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, hidePrivateLinks, storedHandoverCode } from "@manebra/shared";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { normalizeCity } from "@manebra/calendar";
-import { estimateLandedCost } from "@manebra/compliance";
+import { customsFor, customsNote, orderLine, type Customs } from "@manebra/compliance";
 import { resolveMetro, sameMetro, hubCity } from "@manebra/geo";
 import { searchProducts, hasSerpApiKey, NoShopMarketError, shopMarketForCity, productNameFromUrl, listingsForPicker, resolveListingPick, resolveDirectStoreUrl, directStoreUrlsEnabled, type ProductListing } from "@manebra/catalog";
 
@@ -41,6 +41,7 @@ import {
   parseItem,
   parseMerchant,
   parseCartQty,
+  parseCountedItem,
   EARNINGS_ASK,
   SKU_FOUND,
   SKU_TOO_FEW,
@@ -72,6 +73,7 @@ import {
 import * as linq from "./linq-client.mts";
 import * as relay from "./relay-client.mts";
 import { extractHttpUrl, listingFromProductUrl } from "./product-url.mts";
+import { onPageOrderText, pagePayEnabled, retryPageOrder, startPageOrder, syncPageOrders } from "./page-pay.mts";
 import { onPaidOrderText, syncPaidOrders } from "./paid-orders.mts";
 import { onUsdcText, orderLimitCents, startUsdcOrder, syncUsdcOrder, usdcPayEnabled, type Quote } from "./usdc-pay.mts";
 import { demoLocalChain, fundLocalEscrow, settleLocalEscrow } from "@manebra/settlement/server/local-escrow";
@@ -222,7 +224,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
     if (lastErr) throw lastErr;
     void relay.stopTyping(s.chatId);
     markSessionDirty();
-    console.log(`[shopper-agent] → relay ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+    console.log(`[shopper-agent] → relay ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
     return;
   }
 
@@ -235,7 +237,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
   const out = await linq.sendText({ toPhone: s.phone, chatId: s.chatId, text });
   s.chatId = out.chatId;
   markSessionDirty();
-  console.log(`[shopper-agent] → ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+  console.log(`[shopper-agent] → ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
 }
 
 async function replyParts(
@@ -792,7 +794,7 @@ async function runMatching(s: Session): Promise<string> {
     direction: "us_to_gh" as const,
     destinationCity: dest,
     category,
-    itemCostCents: selected.priceCents,
+    itemCostCents: selected.priceCents * (s.cart?.qty ?? 1),
     status: "open" as const,
     reviewStatus: "auto_approved" as const,
     expiresAt: deadline,
@@ -853,6 +855,11 @@ async function runMatching(s: Session): Promise<string> {
   return "";
 }
 
+/** Paid from the shopper’s USDC into escrow, one way or the other. */
+const escrowPay = () => usdcPayEnabled() || pagePayEnabled();
+/** Waiting for that payment. */
+const escrowOrder = (s: Session) => s.usdcOrder ?? (pagePayEnabled() ? s.pageOrder : undefined);
+
 function persistRecapTotal(s: Session): {
   title: string;
   merchant: string;
@@ -865,7 +872,7 @@ function persistRecapTotal(s: Session): {
   qty: number;
   sku: string;
   taxEstimated: boolean;
-  riskLevel: "low" | "medium" | "high";
+  customs: Customs;
 } {
   const item = s.selected!;
   const qty = Math.max(1, s.cart?.qty ?? 1);
@@ -873,27 +880,18 @@ function persistRecapTotal(s: Session): {
   const tax = lineTaxCents(item, qty);
   const taxEstimated = !item.includesTax && (item.taxCents == null || item.taxCents < 0);
   const earningsCents = s.maxFeeCents ?? 0;
-  // Landed cost: item + tax + reward + estimated import duty. The escrow is
-  // funded from totalCents, so the traveler is covered at the border. The
-  // shopper agent only ever ships us_to_gh (shop in the US, deliver to Ghana).
-  const category = s.category ?? categoryOf(item.productTitle) ?? "electronics";
-  const landed = estimateLandedCost({
-    itemCents,
-    taxCents: tax,
-    travelerRewardCents: earningsCents,
-    category,
-    direction: "us_to_gh",
-    quantity: qty,
-  });
-  const dutyCents = landed.estimatedDutyCents;
+  const title = orderLine(item.productTitle.slice(0, 80), qty);
+  // Where the traveler starts isn’t known yet, so this never assumes there’s no border.
+  const customs = customsFor({ item: title, itemCents, to: s.deliveryCity });
+  const dutyCents = customs.chargeCents;
   // The escrow also takes the platform's commission, so the quote has to include it.
-  const serviceFeeCents = usdcPayEnabled() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
-  const totalCents = landed.totalCents + serviceFeeCents;
+  const serviceFeeCents = escrowPay() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
+  const totalCents = itemCents + tax + earningsCents + dutyCents + serviceFeeCents;
   s.totalCents = totalCents;
   if (!s.cart) s.cart = { listingId: item.listingId, qty };
   markSessionDirty();
   return {
-    title: item.productTitle.slice(0, 80),
+    title,
     merchant: item.storeName,
     itemCents,
     taxCents: tax,
@@ -904,7 +902,7 @@ function persistRecapTotal(s: Session): {
     qty,
     sku: s.cart.listingId,
     taxEstimated,
-    riskLevel: landed.risk.riskLevel,
+    customs,
   };
 }
 
@@ -925,10 +923,8 @@ function shownRecapHash(s: Session): string {
 function quoteLines(s: Session): string {
   const a = persistRecapTotal(s);
   const body = recapBody(a);
-  if (a.riskLevel === "high") {
-    return `${body}\n\nHeads up: customs may want a formal declaration on this one — the duty estimate is already in the total.`;
-  }
-  return body;
+  const note = customsNote(a.customs, "shopper");
+  return note ? `${body}\n\n${note}` : body;
 }
 
 function parkEarningsAsk(s: Session): string {
@@ -959,12 +955,21 @@ function parkRecapWait(s: Session): void {
  * (the marketplace offer goes offered -> accepted) — see onTravelerAgreed.
  */
 async function presentQuoteAndWait(s: Session): Promise<void> {
-  persistRecapTotal(s);
+  const { customs } = persistRecapTotal(s);
+  if (customs.kind === "declined") {
+    const most = customs.personalLimit;
+    s.offer = undefined;
+    s.pending = null;
+    s.step = "await_quantity";
+    persistSessionsNow();
+    await say(s, `That’s more than a personal amount, and MNBR only carries personal amounts to ${handoverCity(s)}. The most I can do for this is ${most}. How many would you like, 1 to ${most}?`);
+    return;
+  }
   const quote = quoteLines(s);
   rememberItem(stayOf(s), s.selected?.productTitle ?? s.searchQuery ?? "");
   if (s.totalCents) rememberQuote(stayOf(s), s.totalCents);
   await say(s, quote);
-  if (usdcPayEnabled() && s.totalCents! > orderLimitCents()) {
+  if (escrowPay() && s.totalCents! > orderLimitCents()) {
     resetSession(s);
     s.step = "await_product";
     persistSessionsNow();
@@ -1270,12 +1275,40 @@ async function selectListing(s: Session, idx: number, text = ""): Promise<void> 
       console.warn(`[shopper-agent] no verified store URL for ${s.selected.storeSlug} listing ${s.selected.listingId}`);
     }
   }
-  s.cart = { listingId: s.selected.listingId, qty: s.cart?.qty ?? 1 };
+  s.cart = { listingId: s.selected.listingId, qty: s.cart?.qty ?? askedQuantity(s) };
   s.category ??= categoryOf(s.selected.productTitle) ?? undefined;
   s.recapHash = undefined;
   clearPending(s);
   markSessionDirty();
   await continueAfterListing(s);
+}
+
+/** How many they asked for, if it was this kind of item. */
+function askedQuantity(s: Session): number {
+  const words = (t?: string) => (t ?? "").toLowerCase().split(/[^a-z0-9]+/).map((w) => w.replace(/s$/, "")).filter((w) => w.length > 2);
+  const wanted = words(s.searchQuery);
+  return s.asked && words(s.asked.item).some((w) => wanted.includes(w)) ? s.asked.quantity : 1;
+}
+
+/** Their answer after asking for too many. False when it's about something else. */
+async function onQuantityAnswer(s: Session, text: string): Promise<boolean> {
+  const said = text.trim().match(/^(?:(?:just|only|ok(?:ay)?|make it|i(?:'|’)ll take|get me)[,\s]+)*(\d{1,4}|one|two|three|four|five|six)\b(?:\s+(?:of\s+)?(?:them|those|it|please|is fine|then))*[.!]?$/i)?.[1]?.toLowerCase();
+  if (said) {
+    const n = Number(said) || ["one", "two", "three", "four", "five", "six"].indexOf(said) + 1;
+    if (n < 1) return false;
+    await applyCartQty(s, n);
+    return true;
+  }
+  if (/^(no|nope|cancel|stop|never ?mind|forget it)\b/i.test(text.trim())) {
+    resetSession(s);
+    await sayHost(s, "REASK", parkItemAsk(s));
+    return true;
+  }
+  if (/^(yes|yeah|yep|ok|okay|sure)\b/i.test(text.trim())) {
+    await presentQuoteAndWait(s); // asks for the number again
+    return true;
+  }
+  return false;
 }
 
 async function applyCartQty(s: Session, qty: number): Promise<void> {
@@ -1707,7 +1740,7 @@ async function parkWaitingOnTraveler(s: Session, opts?: { silent?: boolean }): P
       id,
       travelerId: s.chosenTravelerId ?? "open",
       travelerName: chosen?.name ?? "Traveler",
-      item: item.productTitle.slice(0, 80),
+      item: amounts.title,
       itemCostCents: amounts.itemCents,
       travelerFeeCents: amounts.earningsCents,
       totalCents: amounts.totalCents,
@@ -1761,6 +1794,11 @@ async function tryRematchWaiting(s: Session): Promise<void> {
  * payment the escrow funds and finalizeFundedWithTraveler issues the handover.
  */
 async function onTravelerAgreed(s: Session, travelerName: string): Promise<void> {
+  if (pagePayEnabled()) {
+    rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
+    await startPageOrder(s, travelerName, usdcQuote(s), usdcIo);
+    return;
+  }
   if (usdcPayEnabled()) {
     rememberCounterparty(stayOf(s), travelerName, s.chosenTravelerId);
     await startUsdcOrder(s, travelerName, usdcQuote(s), usdcIo);
@@ -1787,7 +1825,7 @@ function usdcQuote(s: Session): Quote {
   const a = persistRecapTotal(s);
   const item = s.selected!;
   return {
-    itemName: item.productTitle,
+    itemName: a.title,
     itemUrl: item.productUrl ?? undefined,
     itemImageUrl: item.imageUrl ?? undefined,
     storeName: item.storeName,
@@ -1910,6 +1948,7 @@ async function sendFreshWalletLink(
 }
 
 async function continuePayHandoff(s: Session, text: string): Promise<void> {
+  if (s.pageOrder) return void (await onPageOrderText(s, "", usdcIo));
   if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!agentcardConfigured() && !demoLocalChain()) {
     await reply(s, PAYMENT_UNCONFIGURED);
@@ -2001,6 +2040,7 @@ async function startFundingAfterAccept(s: Session, recapTotalCents: number): Pro
 }
 
 async function confirmRecapPay(s: Session): Promise<void> {
+  if (s.pageOrder) return void (await onPageOrderText(s, "", usdcIo));
   if (s.usdcOrder) return onUsdcText(s, "", () => usdcQuote(s), usdcIo);
   if (!s.selected) return;
   const hash = shownRecapHash(s);
@@ -2132,12 +2172,24 @@ export function syncPaidOnce(): Promise<void> {
   return paidSync;
 }
 
+let nextPageSyncAt = 0;
+function syncPagesOnce(): Promise<void> {
+  if (Date.now() < nextPageSyncAt) return Promise.resolve();
+  nextPageSyncAt = Date.now() + 5_000;
+  return syncPageOrders(usdcIo);
+}
+
 /** When Traveler accepts/declines, ping waiting Shopper (same process as Relay long-poll). */
 export async function syncWaitingShoppers(): Promise<void> {
   if (usdcPayEnabled() && process.env.DATABASE_URL) {
     void syncPaidOnce().catch((e: any) => console.warn(`[shopper-agent] paid orders: ${e?.message ?? e}`));
   }
+  if (pagePayEnabled()) void syncPagesOnce().catch((e: any) => console.warn(`[shopper-agent] page orders: ${e?.message ?? e}`));
   for (const s of allSessions()) {
+    if (s.pageOrder) {
+      await retryPageOrder(s, () => usdcQuote(s), usdcIo).catch((e: any) => console.warn(`[shopper-agent] page order: ${e?.message ?? e}`));
+      continue;
+    }
     if (s.usdcOrder) {
       await syncUsdcOrder(s, () => usdcQuote(s), usdcIo).catch((e: any) => {
         console.warn(`[shopper-agent] usdc sync: ${e?.message ?? e}`);
@@ -2406,6 +2458,7 @@ async function handleInboundInner(
 ): Promise<void> {
   const hasImages = imageUrls.length > 0;
 
+  if (pagePayEnabled() && (await onPageOrderText(s, text, usdcIo))) return;
   if (s.usdcOrder) {
     await onUsdcText(s, text, () => usdcQuote(s), usdcIo);
     return;
@@ -2422,6 +2475,18 @@ async function handleInboundInner(
   ) {
     await handleCardTurn(s.phone, text, (t) => reply(s, t));
     return;
+  }
+
+  if (s.step === "await_quantity") {
+    if (!hasImages && (await onQuantityAnswer(s, text))) return;
+    s.step = "await_product";
+  }
+  const naming = !hasImages && ["idle", "await_product", "await_product_confirm", "done"].includes(s.step);
+  const counted = naming ? parseCountedItem(text) : null;
+  if (counted) {
+    s.asked = { quantity: counted.quantity, item: counted.item };
+    text = counted.rest;
+    markSessionDirty();
   }
 
   hydratePending(s);
@@ -2506,7 +2571,7 @@ async function handleInboundInner(
     if (s.step === "await_traveler_decision") {
       await syncWaitingShoppers();
       // This text was sent before the price was shown, so it cannot mean "pay".
-      if (s.usdcOrder) return;
+      if (escrowOrder(s)) return;
     }
     if (s.step === "await_extend") {
       const named =
@@ -2594,11 +2659,12 @@ async function handleInboundInner(
   }
 
   // A traveler agreed while this text was being read; the price is on its way.
-  if (s.usdcOrder) return;
+  if (escrowOrder(s)) return;
 
   // NEW only — search / cognition-as-new-item lives below this line.
   await abandonOpenRequest(s);
   resetSession(s);
+  if (counted) s.asked = { quantity: counted.quantity, item: counted.item };
   s.step = "await_product";
   markSessionDirty();
   let inbound = text;
@@ -2908,7 +2974,7 @@ async function handleInboundInner(
     }
     case "await_traveler_decision": {
       await syncWaitingShoppers();
-      if (s.usdcOrder) return;
+      if (escrowOrder(s)) return;
       const afterWait = s.step as string;
       if (afterWait === "await_pay_confirm") {
         await continuePayHandoff(s, text);

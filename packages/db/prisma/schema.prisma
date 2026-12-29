@@ -854,3 +854,44 @@ model PluginDeal {
   @@index([state, deadline])
   @@map("plugin_deals")
 }
+
+/// A deal agreed by text, paid on the deal page. Each person opens it with their own private
+/// link; only the link's hash is kept. The payment itself is the PluginDeal with the same id.
+model TextDeal {
+  id                 String    @id @default(uuid()) @db.Uuid
+  marketplaceOfferId String    @unique @map("marketplace_offer_id") @db.VarChar(128)
+  shopperKey         String    @map("shopper_key") @db.VarChar(255)
+  shopperChatId      String?   @map("shopper_chat_id") @db.VarChar(255)
+  travelerKey        String    @map("traveler_key") @db.VarChar(255)
+  travelerName       String    @map("traveler_name") @db.VarChar(255)
+  /// Who each person is on the deal page. Made for this deal only.
+  buyerId            String    @default(uuid()) @map("buyer_id") @db.Uuid
+  travelerId         String    @default(uuid()) @map("traveler_id") @db.Uuid
+  item               String    @db.VarChar(200)
+  itemUrl            String?   @map("item_url") @db.VarChar(2000)
+  fromCity           String    @map("from_city") @db.VarChar(100)
+  toCity             String    @map("to_city") @db.VarChar(100)
+  departs            DateTime  @db.Date
+  deliverBy          DateTime  @map("deliver_by") @db.Date
+  itemCostCents      Int       @map("item_cost_cents")
+  travelerFeeCents   Int       @map("traveler_fee_cents")
+  mnbrFeeCents       Int       @map("mnbr_fee_cents")
+  totalCents         Int       @map("total_cents")
+  // agreed | canceled | completed | refunded
+  status             String    @default("agreed") @db.VarChar(16)
+  shopperLinkHash    String?   @unique @map("shopper_link_hash") @db.Char(64)
+  shopperLinkUntil   DateTime? @map("shopper_link_until") @db.Timestamptz()
+  travelerLinkHash   String?   @unique @map("traveler_link_hash") @db.Char(64)
+  travelerLinkUntil  DateTime? @map("traveler_link_until") @db.Timestamptz()
+  /// The last news each person was texted.
+  shopperTold        String?   @map("shopper_told") @db.VarChar(16)
+  travelerTold       String?   @map("traveler_told") @db.VarChar(16)
+  /// Over, and both people know.
+  closed             Boolean   @default(false)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([closed, createdAt])
+  @@index([shopperKey])
+  @@index([travelerKey])
+  @@map("text_deals")
+}

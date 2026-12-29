@@ -1,4 +1,4 @@
-import { HANDOVER_MAX_ATTEMPTS, verifyStoredHandoverCode } from "@manebra/shared";
+import { hidePrivateLinks, HANDOVER_MAX_ATTEMPTS, verifyStoredHandoverCode } from "@manebra/shared";
 import * as linq from "./linq-client.mts";
 import * as relay from "./relay-client.mts";
 import {
@@ -11,7 +11,7 @@ import {
   sessionKey,
   type Session,
 } from "./session.mts";
-import { handleTravelInbound, sendTravelerWallet, resumeAfterTravelerCard, maybeHandleCalendar, deliverCalendarOAuth } from "./travel-flow.mts";
+import { handleTravelInbound, travelerCustoms, sendTravelerWallet, resumeAfterTravelerCard, maybeHandleCalendar, deliverCalendarOAuth } from "./travel-flow.mts";
 import { blankTrip } from "./trip-state.mts";
 import {
   getOpenOfferForTraveler,
@@ -21,6 +21,7 @@ import {
   getTravelerCard,
   setConnectedCard,
   isChatOrder,
+  isTextDealOffer,
   listChatOrders,
 } from "@manebra/db";
 import { agentcardConfigured, buyWithUserCard, getConnection } from "@repo/agentcard";
@@ -45,6 +46,7 @@ import {
   TRAVELER_WALLET_ADD,
   type DialogSession,
 } from "@manebra/dialog";
+import { onPageDealText, syncPageDeals } from "./page-deals.mts";
 import { nextStep, onDeliveryText, rememberTravelerChat, syncDeliveries } from "./deliveries.mts";
 import { offerBelongsToTraveler } from "./offer-fit.mts";
 import { commerceBuyActive, commerceBuyReply } from "./commerce-buy.mts";
@@ -116,7 +118,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
     if (lastErr) throw lastErr;
     void relay.stopTyping(s.chatId);
     markSessionDirty();
-    console.log(`[traveler-agent] → relay ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+    console.log(`[traveler-agent] → relay ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
     return;
   }
 
@@ -129,7 +131,7 @@ async function reply(s: Session, text: string, opts?: { thinkMs?: number }) {
   const out = await linq.sendText({ toPhone: s.phone, chatId: s.chatId, text });
   s.chatId = out.chatId;
   markSessionDirty();
-  console.log(`[traveler-agent] → linq ${s.phone}: ${text.slice(0, 80).replace(/\n/g, " ")}`);
+  console.log(`[traveler-agent] → linq ${s.phone}: ${hidePrivateLinks(text).slice(0, 80).replace(/\n/g, " ")}`);
 }
 
 async function say(s: Session, ...bubbles: string[]) {
@@ -175,6 +177,7 @@ function requestInvite(s: Session, offer: {
     merchant,
     itemCents: offer.itemCostCents ?? 0,
     earningsCents: offer.travelerFeeCents || 0,
+    customs: travelerCustoms(s, offer, dest),
   });
 }
 
@@ -296,6 +299,7 @@ export async function syncTravelerMarketplace(): Promise<void> {
 
     const carry = await getActiveOfferForTraveler(s.phone);
     if (carry?.status !== "funded") continue;
+    if (isTextDealOffer(carry)) continue; // syncPageDeals
     if (isChatOrder(carry)) continue; // syncDeliveries; test money must never reach startTravelerBuy
 
     const onFile = await getTravelerCard(sessionKey(s.phone));
@@ -326,7 +330,7 @@ function syncOnce(): Promise<void> {
   if (syncing) return syncing;
   if (Date.now() < nextSyncAt) return Promise.resolve();
   nextSyncAt = Date.now() + 5_000;
-  syncing = syncDeliveries(say).finally(() => (syncing = null));
+  syncing = Promise.all([syncDeliveries(say), syncPageDeals(say)]).then(() => {}).finally(() => (syncing = null));
   return syncing;
 }
 
@@ -421,6 +425,11 @@ async function tryHandleMarketplaceOffer(
     if (flights || isTravelIntent(text)) return false;
     await io.say(s, ...requestInvite(s, carry));
     return true;
+  }
+
+  if (isTextDealOffer(carry)) {
+    if (carry.status !== "accepted") return false; // they were told what's next; let them plan trips
+    return onPageDealText(s, "deal", io.say);
   }
 
   if (carry.status === "accepted") {
@@ -530,6 +539,7 @@ export async function handleInbound(args: {
     return;
   }
 
+  if (await onPageDealText(s, text, say)) return;
   if (await onDeliveryText(s, text, say)) return;
 
   if (await maybeHandleCalendar(s, text, { reply, say })) return;

@@ -7,3 +7,4 @@ export * from "./requestStatus.js";
 export * from "./dates.js";
 export * from "./relay-routing.js";
 export * from "./chat-calendar.js";
+export * from "./private-links.js";
