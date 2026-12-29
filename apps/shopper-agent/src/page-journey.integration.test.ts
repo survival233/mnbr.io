@@ -314,6 +314,8 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     expect([bare.status, await bare.text()]).toEqual([401, expect.stringContaining("text DEAL")]);
     // Inside a wallet app's own browser they can paste the link instead.
     const paste = (link: string) => fetch(`${h.origin}/open`, { method: "POST", redirect: "manual", body: new URLSearchParams({ link }) });
+    const front = await fetch(h.origin);
+    expect([front.status, await front.text()]).toEqual([200, expect.stringContaining('action="/open"')]);
     const newest = /\/t\/[\w-]+/.exec(lastLink(a, "shopper"))![0];
     const pasted = await paste(` Pay here: https://somewhere.else${newest} `);
     expect([pasted.status, pasted.headers.get("location")]).toEqual([303, newest]);

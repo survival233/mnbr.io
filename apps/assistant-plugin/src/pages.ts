@@ -77,8 +77,8 @@ export const messagePage = (res: Response, status: number, title: string, text: 
   send(res, status, title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
 
 /** For someone whose browser isn't signed in, such as the one inside a wallet app. */
-export const linkPage = (res: Response, text: string, error?: string) =>
-  send(res, error ? 400 : 401, "Open your private link", `<h1>Open your private link</h1><p>${esc(text)}</p>
+export const linkPage = (res: Response, text: string, error?: string, status = error ? 400 : 401) =>
+  send(res, status, "Open your private link", `<h1>Open your private link</h1><p>${esc(text)}</p>
 ${problem(error)}<form method="post" action="/open">
 <label for="link">Your private link</label><input id="link" name="link" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="500" placeholder="Paste it here" required>
 <button>Open my deal</button></form>`);

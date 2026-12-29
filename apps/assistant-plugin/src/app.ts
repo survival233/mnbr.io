@@ -133,6 +133,9 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
       keepSession(res, await auth.startSession(found.userId));
       res.set({ "cache-control": "no-store", "referrer-policy": "no-referrer" }).redirect(303, `/deal/${found.dealId}`);
     });
+    // Someone who typed only the site's address.
+    app.get("/", starts, (_req, res) =>
+      linkPage(res, "MNBR connects shoppers with travelers who can bring them things. To see your deal, copy the whole private link from your MNBR chat and paste it here.", undefined, 200));
     // The same link, pasted into a browser that isn't signed in yet.
     app.post("/open", starts, express.urlencoded({ extended: false, limit: "10kb" }), (req, res) => {
       const secret = /\/t\/([\w-]{43})(?![\w-])/.exec(typeof req.body?.link === "string" ? req.body.link.slice(0, 500) : "")?.[1];
