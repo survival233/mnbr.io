@@ -186,9 +186,13 @@ function isDependent(text: string): boolean {
   return false;
 }
 
+/** Said to the agent, never the name of a product or a place. Only when it is the whole message. */
+const STARTS_OVER = /^(restart|start again|new order|quit|exit)[\s.!]*$/i;
+const SMALL_TALK = /^(hi|hiya|hello|hey|start|begin|menu|help|thanks|thank you|thx)( there)?[\s,.!?]*$/i;
+
 function isMetaText(text: string): ClassifiedTurn["meta"] | null {
   const t = text.trim();
-  if (/^(cancel|never\s?mind|stop|start over|reset)\b/i.test(t)) return "cancel";
+  if (/^(cancel|never\s?mind|stop|start over|reset)\b/i.test(t) || STARTS_OVER.test(t)) return "cancel";
   if (/^(status|what'?s happening|what'?s the status|any update|update)\b/i.test(t)) return "status";
   if (/^(wait|waiting|still waiting)\b/i.test(t)) return "wait";
   return null;
@@ -467,6 +471,7 @@ export function classifyTurn(
 
   const meta = text ? isMetaText(text) : null;
   if (meta) return { act: "META", meta };
+  if (!hasPhoto && SMALL_TALK.test(text)) return pending || open ? { act: "REASK" } : { act: "REASK", slot: "product" };
 
   if (hasPhoto) return { act: "NEW", query: parseItem(text) || "[photo]" };
   const productUrl = extractProductUrl(text);

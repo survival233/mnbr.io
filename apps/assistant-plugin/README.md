@@ -91,7 +91,7 @@ wait until someone opens the page. Use a paid one for real people.
 | Pre-deploy | `npm run migrate:deploy -w @manebra/db`. The free kind has no pre-deploy step, so add it to the end of Build with `&&` |
 | Start | `node --import tsx apps/assistant-plugin/src/main.mts` (about 340 MB; through `npm` it is nearer 430) |
 | Health check | `/health` |
-| Environment | `NODE_VERSION=22`, `DATABASE_URL` and `DIRECT_URL` (the agents' database), `PLUGIN_PROXIES=1`, and the payment settings above |
+| Environment | `NODE_VERSION=22`, `DATABASE_URL` and `DIRECT_URL` (the agents' database), `PLUGIN_PROXIES=3` (measured on Render: with 1, unrelated visitors share a limit), and the payment settings above |
 
 ### Adding a network
 Everything about a network is in [networks.ts](src/payments/networks.ts). That list holds test
