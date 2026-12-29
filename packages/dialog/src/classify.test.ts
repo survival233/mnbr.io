@@ -441,3 +441,26 @@ describe("classifyTurn — item is a product, not the raw sentence", () => {
     expect(t.query).not.toBe("please shop this");
   });
 });
+
+describe("classifyTurn — words said to the agent are never a product or a place", () => {
+  const asks: Array<[string, Partial<DialogSession>]> = [
+    ["nothing yet", { step: "idle" }],
+    ["the product", { step: "await_product", pending: { slot: "product", proposed: null, kind: "text", prompt: "What?" } }],
+    ["the city", { step: "await_delivery_city", searchQuery: "pen", pending: { slot: "delivery_city", proposed: null, kind: "text", prompt: "Where?" } }],
+    ["a traveler", { step: "await_traveler_decision", searchQuery: "pen", stay: { lastOfferId: "o1" } }],
+  ];
+  for (const [asked, state] of asks) {
+    it.each(["restart", "Restart.", "start again", "new order", "quit", "Exit!"])(`waiting for ${asked}: "%s" starts over`, (w) => {
+      expect(act(sess(state), w)).toEqual({ act: "META", meta: "cancel" });
+    });
+    it.each(["hi", "Hello", "hey there!", "start", "menu", "help", "Help?", "thanks", "Thank you!"])(`waiting for ${asked}: "%s" gets the question again`, (w) => {
+      const t = act(sess(state), w);
+      expect([t.act, t.value, t.query]).toEqual(["REASK", undefined, undefined]);
+    });
+  }
+
+  it.each(["menu board", "exit sign", "hello kitty mug", "thank you cards", "quit smoking patches", "start button"])('still shops for "%s"', (item) => {
+    const t = act(sess(asks[1]![1]), item);
+    expect([t.act, t.slot]).toEqual(["CONTINUE", "product"]);
+  });
+});

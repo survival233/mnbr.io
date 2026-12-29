@@ -1727,6 +1727,8 @@ async function parkWaitingOnTraveler(s: Session, opts?: { silent?: boolean }): P
   const item = s.selected!;
   const city = handoverCity(s);
   const amounts = persistRecapTotal(s);
+  // Changed while a traveler was deciding: they must not be able to accept the old version.
+  await closeOffer(s.bidId, "expired");
   const id = `req-${sessionKey(s.phone)}-${Date.now()}`;
   s.bidId = id;
   s.step = "await_traveler_decision";
