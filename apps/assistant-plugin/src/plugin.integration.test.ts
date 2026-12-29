@@ -279,3 +279,18 @@ describe.skipIf(!testDatabase)("assistant plug-in", () => {
     expect((await fetch(`${origin.replace("localhost", "127.0.0.1")}/health`)).status).toBe(403);
   });
 });
+
+describe.skipIf(!testDatabase)("online without an email service", () => {
+  it("offers no way to sign in except a private link", async () => {
+    const h = await startHarness([{ network: { key: "base" } } as never], { email: false });
+    try {
+      const get = (path: string, method = "GET") => fetch(`${h.origin}${path}`, { method, redirect: "manual" });
+      expect((await get("/health")).status).toBe(200);
+      for (const path of ["/mcp", "/register", "/token", "/signin/email", "/signin/code"]) expect((await get(path, "POST")).status, path).toBe(404);
+      for (const path of ["/authorize", "/.well-known/oauth-authorization-server"]) expect((await get(path)).status, path).toBe(404);
+      const deal = await get("/deal/00000000-0000-4000-8000-000000000000");
+      expect([deal.status, await deal.text()]).toEqual([401, expect.stringContaining("newest link in your texts")]);
+      expect(await h.prisma.pluginSignIn.count()).toBe(0);
+    } finally { await h.stop(); }
+  });
+});
