@@ -50,33 +50,24 @@ function chat(city: string) {
 const traveler = (offer: any, origin: string, to: string) => travelerCustoms({ trip: { origin } } as any, offer, to);
 
 describe("customs in the chat", () => {
-  it.each(["Lagos", "Accra", "New York", "Tokyo"])("adds no charge for a personal amount to %s, and doesn't promise there's none", async (city) => {
+  it.each(["Lagos", "Accra", "New York", "Tokyo"])("adds no charge for a personal amount to %s, and tells both people who handles customs", async (city) => {
     const c = chat(city);
     c.atPay(2);
     await c.say("$20");
     expect(c.heard()).toMatch(/2 × Apple iPhone 17/);
-    expect(c.heard()).toMatch(/Customs isn’t included.*may still charge/);
+    expect(c.heard()).toMatch(/doesn’t include customs.*traveler is responsible/);
     expect(c.heard()).not.toMatch(/Import duty/);
     expect(c.s.totalCents).toBe(22_000);
     expect(market.offers).toMatchObject([{ item: "2 × Apple iPhone 17", itemCostCents: 20_000, totalCents: 22_000 }]);
-    expect(traveler(market.offers[0], "Paris", city)).toMatch(/may have to declare.*won’t cover a charge/);
+    expect(traveler(market.offers[0], "Paris", city)).toMatch(/You’re responsible for customs.*only say yes if/);
     expect(traveler(market.offers[0], city, city)).toBeNull();
   });
 
-  it("adds Ghana's estimate to a larger amount going there, and tells the traveler to declare it", async () => {
-    const c = chat("Accra");
-    c.atPay(3);
-    await c.say("$20");
-    expect(c.heard()).toMatch(/Import duty \(est\.\) \$90\.00/);
-    expect(c.s.totalCents).toBe(41_000);
-    expect(traveler(market.offers[0], "Paris", "Accra")).toMatch(/more than a personal amount, so you’d have to declare/);
-  });
-
-  it("doesn't offer a larger amount anywhere else, and carries on with a smaller one", async () => {
-    const c = chat("Lagos");
+  it.each(["Lagos", "Accra"])("doesn't offer a larger amount to %s, and carries on with a smaller one", async (city) => {
+    const c = chat(city);
     c.atPay(10);
     await c.say("$20");
-    expect(c.heard()).toMatch(/only carries personal amounts to Lagos.*1 to 2\?/);
+    expect(c.heard()).toMatch(new RegExp(`only carries personal amounts to ${city}.*1 to 2\\?`));
     expect(market.offers).toEqual([]);
     await c.say("5");
     await c.say("ok");

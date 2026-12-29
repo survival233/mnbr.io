@@ -22,8 +22,9 @@ share trips or requests with the text-message agents.
 - Before anyone pays, either person can call off an agreed deal, which reopens the request.
 - Assistants are told to get a clear yes first, but can't approve or pay. Only the person's
   own wallet can.
-- Customs rules are not checked. Assistants are told to keep to personal amounts and that
-  prices do not include customs.
+- Customs rules are not checked and customs is never in a price. The traveler is responsible
+  for it: assistants are told to say so before anyone agrees, and the deal page says it too.
+  Assistants are also told to keep to personal amounts.
 
 ## Paying from people's own wallets
 An agreed deal has a page, `/deal/<id>`. Each person signs in there by email and connects a

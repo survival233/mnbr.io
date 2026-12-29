@@ -866,7 +866,6 @@ function persistRecapTotal(s: Session): {
   itemCents: number;
   taxCents: number;
   earningsCents: number;
-  dutyCents: number;
   serviceFeeCents: number;
   totalCents: number;
   qty: number;
@@ -882,11 +881,10 @@ function persistRecapTotal(s: Session): {
   const earningsCents = s.maxFeeCents ?? 0;
   const title = orderLine(item.productTitle.slice(0, 80), qty);
   // Where the traveler starts isn’t known yet, so this never assumes there’s no border.
-  const customs = customsFor({ item: title, itemCents, to: s.deliveryCity });
-  const dutyCents = customs.chargeCents;
+  const customs = customsFor({ item: title, to: s.deliveryCity });
   // The escrow also takes the platform's commission, so the quote has to include it.
-  const serviceFeeCents = escrowPay() ? computeFees(itemCents + tax + dutyCents, earningsCents).commissionCents : 0;
-  const totalCents = itemCents + tax + earningsCents + dutyCents + serviceFeeCents;
+  const serviceFeeCents = escrowPay() ? computeFees(itemCents + tax, earningsCents).commissionCents : 0;
+  const totalCents = itemCents + tax + earningsCents + serviceFeeCents;
   s.totalCents = totalCents;
   if (!s.cart) s.cart = { listingId: item.listingId, qty };
   markSessionDirty();
@@ -896,7 +894,6 @@ function persistRecapTotal(s: Session): {
     itemCents,
     taxCents: tax,
     earningsCents,
-    dutyCents,
     serviceFeeCents,
     totalCents,
     qty,
@@ -914,7 +911,6 @@ function shownRecapHash(s: Session): string {
     itemCents: a.itemCents,
     taxCents: a.taxCents,
     earningsCents: a.earningsCents,
-    dutyCents: a.dutyCents,
     totalCents: a.totalCents,
     handoverCity: handoverCity(s),
   });
@@ -1830,7 +1826,7 @@ function usdcQuote(s: Session): Quote {
     itemImageUrl: item.imageUrl ?? undefined,
     storeName: item.storeName,
     category: s.category ?? categoryOf(item.productTitle) ?? "electronics",
-    itemCostCents: a.itemCents + a.taxCents + a.dutyCents,
+    itemCostCents: a.itemCents + a.taxCents,
     travelerFeeCents: a.earningsCents,
     totalCents: a.totalCents,
   };

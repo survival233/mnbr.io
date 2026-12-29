@@ -11,9 +11,8 @@ export function recapTotalCents(
   itemCents: number,
   taxCents: number,
   earningsCents: number,
-  dutyCents = 0,
 ): number {
-  return itemCents + taxCents + earningsCents + Math.max(0, dutyCents);
+  return itemCents + taxCents + earningsCents;
 }
 
 /** Realistic sales-tax estimate when the catalog row has none. Fallback 8%. */
@@ -119,7 +118,6 @@ export function recapHash(parts: {
   earningsCents: number;
   totalCents: number;
   handoverCity: string;
-  dutyCents?: number;
 }): string {
   const raw = [
     parts.sku,
@@ -127,7 +125,6 @@ export function recapHash(parts: {
     String(parts.itemCents),
     String(parts.taxCents),
     String(parts.earningsCents),
-    String(parts.dutyCents ?? 0),
     String(parts.totalCents),
     parts.handoverCity.trim().toLowerCase(),
   ].join("|");
@@ -143,21 +140,17 @@ export function recapBody(args: {
   taxCents: number;
   earningsCents: number;
   taxEstimated?: boolean;
-  dutyCents?: number;
   serviceFeeCents?: number;
 }): string {
-  const dutyCents = Math.max(0, args.dutyCents ?? 0);
   const feeCents = args.serviceFeeCents ?? 0;
-  const total = recapTotalCents(args.itemCents, args.taxCents, args.earningsCents, dutyCents) + feeCents;
+  const total = recapTotalCents(args.itemCents, args.taxCents, args.earningsCents) + feeCents;
   const feeLine = feeCents > 0 ? `Service fee ${formatUsd(feeCents)}\n` : "";
   const taxLabel = args.taxEstimated ? "Tax (est.)" : "Tax";
-  const dutyLine = dutyCents > 0 ? `Import duty (est.) ${formatUsd(dutyCents)}\n` : "";
   return (
     `${args.title} at ${args.merchant}\n` +
     `Item ${formatUsd(args.itemCents)}\n` +
     `${taxLabel} ${formatUsd(args.taxCents)}\n` +
     `Traveler ${formatUsd(args.earningsCents)}\n` +
-    dutyLine +
     feeLine +
     `Total ${formatUsd(total)}`
   );
