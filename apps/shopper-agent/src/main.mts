@@ -106,12 +106,12 @@ if (usdcPayEnabled()) await initUsdcPay();
 const { handleInbound, syncWaitingShoppers, completeAgentCardPayment, attachWebhookCardToWaitingShoppers } = await import("./shopper-flow.mts");
 const { handleAgentCardWebhook, isAgentCardRequest } = await import("@manebra/webhooks/agentcard");
 const { handleAgentcardOAuth, isAgentcardOAuthRequest, oauthConfigured, agentcardConfigured, mintPlatformToken } = await import("@repo/agentcard");
-const { initSessionStore, sessionKey, sessionStats, persistSessionsNow } = await import(
+const { initSessionStoreAsync, sessionKey, sessionStats, saveSessions } = await import(
   "./session.mts"
 );
 const { makeCognitiveLlm, makeVisionLlm, logLlmClient } = await import("@manebra/llm");
 
-initSessionStore();
+await initSessionStoreAsync();
 if (usdcPayEnabled()) await restoreUsdcOrders();
 
 const seen = new Set<string>();
@@ -157,8 +157,19 @@ function rememberEvent(eventId: string | undefined): boolean {
 }
 
 const routingPath = process.env.SHOPPER_RELAY_ROUTING_PATH ?? fileURLToPath(new URL("../.relay-routing.json", import.meta.url));
+const { kvConfigured, kvLoad, kvPut } = await import("@manebra/db");
+const ROUTING_NS = "shopper_routing";
+const ROUTING_KEY = "roles";
+/** Which agent each person in a group chat is talking to. In Postgres when there is one, like the chats. */
+const savedRoles = kvConfigured()
+  ? await kvLoad(ROUTING_NS).then((rows) => rows.find((r) => r.key === ROUTING_KEY)?.value ?? {}).catch((e: any) => {
+      console.warn(`[shopper-agent] DB routing load failed: ${e?.message ?? e}`);
+      return {};
+    })
+  : null;
 const relayRoutes = new RelayRoutingState({
   load() {
+    if (savedRoles) return savedRoles;
     try { return JSON.parse(readFileSync(routingPath, "utf8")); }
     catch (e: any) {
       if (e?.code !== "ENOENT") console.warn("[shopper-agent] routing state unreadable:", e.message);
@@ -166,6 +177,10 @@ const relayRoutes = new RelayRoutingState({
     }
   },
   save(roles) {
+    if (savedRoles) {
+      void kvPut(ROUTING_NS, ROUTING_KEY, roles).catch((e: any) => console.warn(`[shopper-agent] DB routing save failed: ${e?.message ?? e}`));
+      return;
+    }
     try {
       const temporary = routingPath + ".tmp";
       writeFileSync(temporary, JSON.stringify(roles), { mode: 0o600 });
@@ -406,9 +421,9 @@ dispatch = async (req, res) => {
   fail(res, 404, "not found");
 };
 
-function gracefulExit(code = 0) {
+async function gracefulExit(code = 0) {
   try {
-    persistSessionsNow();
+    await Promise.race([saveSessions(), new Promise((r) => setTimeout(r, 5_000))]);
   } catch (e: any) {
     console.warn(`[shopper-agent] persist on exit: ${e?.message ?? e}`);
   }
@@ -448,9 +463,9 @@ if (pollMarketplace) {
 
 process.on("SIGINT", () => {
   console.log("[shopper-agent] shutting down…");
-  gracefulExit(0);
+  void gracefulExit(0);
 });
-process.on("SIGTERM", () => gracefulExit(0));
+process.on("SIGTERM", () => void gracefulExit(0));
 
 const attach = (globalThis as { __shopperSetDispatch?: (fn: RequestHandler) => void }).__shopperSetDispatch;
 if (typeof attach === "function") {

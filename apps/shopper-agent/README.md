@@ -15,7 +15,8 @@ npm run shopper-agent
 # → :8790  GET /health
 ```
 
-Sessions persist to `apps/shopper-agent/.sessions.json` (override with `SHOPPER_SESSIONS_PATH`).
+With `DATABASE_URL` set, chats are saved in Postgres (`agent_kv`, created on first use) and survive restarts.
+Without it they persist to `apps/shopper-agent/.sessions.json` (override with `SHOPPER_SESSIONS_PATH`).
 
 ## Settlement (testnet escrow)
 

@@ -1,7 +1,7 @@
 import { hidePrivateLinks } from "@manebra/shared";
 import type { ProductListing } from "@manebra/catalog";
 import type { StayMemory } from "@manebra/dialog";
-import { loadSessionsInto, schedulePersist, persistNow } from "./session-store.mts";
+import { loadSessionsInto, loadSessionsFromStore, schedulePersist, persistNow, savesDone } from "./session-store.mts";
 import { blankCognition, type CognitionState } from "./cognition/state.mts";
 
 export type Step =
@@ -125,11 +125,23 @@ const byPhone = new Map<string, Session>();
 const byChat = new Map<string, Session>();
 let loaded = false;
 
-/** Call once at process start before accepting webhooks. */
+/** Call once at process start before accepting webhooks. Prefers Postgres, which survives restarts. */
+export async function initSessionStoreAsync(): Promise<void> {
+  if (loaded) return;
+  loaded = true;
+  await loadSessionsFromStore(byPhone);
+  reindexLoaded();
+}
+
+/** File only: for tests and scripts that never start the server. */
 export function initSessionStore(): void {
   if (loaded) return;
   loaded = true;
   loadSessionsInto(byPhone);
+  reindexLoaded();
+}
+
+function reindexLoaded(): void {
   const restored = [...byPhone.values()];
   byPhone.clear();
   for (const s of restored) {
@@ -256,6 +268,12 @@ export function markSessionDirty() {
 
 export function persistSessionsNow() {
   persistNow(byPhone);
+}
+
+/** Save, and wait until it is written. For shutting down. */
+export async function saveSessions(): Promise<void> {
+  persistNow(byPhone);
+  await savesDone();
 }
 
 export function appendDialogTurn(s: Session, role: "user" | "assistant", text: string): void {

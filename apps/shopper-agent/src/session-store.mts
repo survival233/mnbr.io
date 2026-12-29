@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { kvConfigured, kvLoad, kvPutMany } from "@manebra/db";
 import type { Session, Step } from "./session.mts";
 
 const DEFAULT_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", ".sessions.json");
@@ -11,6 +12,7 @@ const SHOP_STEPS = new Set<string>([
   "await_product_confirm",
   "await_shopping_city",
   "await_listing",
+  "await_quantity",
   "await_delivery_city",
   "await_deadline",
   "await_max_fee",
@@ -76,6 +78,74 @@ function deserialize(raw: SerializedSession): Session {
   };
 }
 
+/** Postgres namespace for saved chats. */
+const KV_NAMESPACE = "shopper_session";
+const RETRY_MS = 5_000;
+
+/**
+ * What the database keeps. The offers there hold only a hash of the handover code, so the code
+ * itself must not end up beside it, in its field or in the last few texts.
+ */
+function toRow(s: Session): SerializedSession {
+  const row = serialize(s);
+  delete row.handoverCode;
+  row.turns = row.turns?.map((t) => ({ ...t, text: t.text.replace(/\b\d{6}\b/g, "••••••") }));
+  return row;
+}
+
+/** Each chat as the database last had it, so that only changed chats are written. */
+const inDb = new Map<string, string>();
+
+/**
+ * Load chats at startup: from Postgres when DATABASE_URL is set, because the host wipes local
+ * files on every restart; otherwise from the file.
+ */
+export async function loadSessionsFromStore(map: Map<string, Session>): Promise<"db" | "file"> {
+  if (kvConfigured()) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        for (const { key, value } of await kvLoad(KV_NAMESPACE)) {
+          if (!value?.phone) continue;
+          const s = deserialize(value);
+          map.set(key, s);
+          inDb.set(key, JSON.stringify(toRow(s)));
+        }
+        console.log(`[shopper-agent] restored ${map.size} session(s) from Postgres`);
+        return "db";
+      } catch (e: any) {
+        console.warn(`[shopper-agent] DB session load failed (try ${attempt}): ${e?.message ?? e}`);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1_000));
+      }
+    }
+  }
+  loadSessionsInto(map);
+  return "file";
+}
+
+let writing: Promise<void> = Promise.resolve();
+let queued = false;
+
+/** One write at a time, so an older copy of a chat can never land on top of a newer one. */
+function saveToDb(map: Map<string, Session>): void {
+  if (queued) return; // the waiting write will include this change
+  queued = true;
+  writing = writing.then(async () => {
+    queued = false;
+    const changed = [...map].map(([key, s]) => ({ key, value: toRow(s) })).map((e) => ({ ...e, json: JSON.stringify(e.value) })).filter((e) => inDb.get(e.key) !== e.json);
+    if (!changed.length) return;
+    try {
+      await kvPutMany(KV_NAMESPACE, changed.map(({ key, value }) => ({ key, value })));
+      for (const e of changed) inDb.set(e.key, e.json);
+    } catch (e: any) {
+      console.warn(`[shopper-agent] DB session save failed: ${e?.message ?? e}`);
+      setTimeout(() => saveToDb(map), RETRY_MS).unref?.();
+    }
+  });
+}
+
+/** Resolves once every save asked for so far has been written or has failed. */
+export const savesDone = (): Promise<void> => writing;
+
 let dirty = false;
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -98,6 +168,11 @@ export function loadSessionsInto(map: Map<string, Session>): number {
 }
 
 function flush(map: Map<string, Session>) {
+  if (kvConfigured()) {
+    dirty = false;
+    saveToDb(map);
+    return;
+  }
   const path = storePath();
   try {
     mkdirSync(dirname(path), { recursive: true });

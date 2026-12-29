@@ -100,7 +100,8 @@ or to another instance.
   lockfile integrity, and ensure `@manebra/*` internal packages can't be shadowed by a
   public-registry package (dependency confirmation / scoped registry).
 - **PII minimization:** log IDs, not content; review what chat text is persisted in
-  sessions and for how long.
+  sessions and for how long. Both agents keep each chat’s state and its last 8 texts in Postgres
+  (`agent_kv`), without private links, and for shoppers without handover codes. There is no automatic deletion yet.
 
 ---
 

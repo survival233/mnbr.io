@@ -144,6 +144,14 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     await Promise.all([shop.syncWaitingShoppers(), trav.syncTravelerMarketplace()]);
     await new Promise((r) => realSetTimeout(r, 40)); // let texts that were just started go out
   }
+  /** The shopper agent stops and starts again with nothing but the database. */
+  async function restartShopper() {
+    await shopSessions.saveSessions();
+    vi.resetModules();
+    shopSessions = await import("./session.mts");
+    await shopSessions.initSessionStoreAsync();
+    shop = await import("./shopper-flow.mts");
+  }
   const lastLink = (o: Order, who: "shopper" | "traveler") => o.heard(who).filter((t) => t.includes("/t/")).at(-1)!;
 
   /** A person on the deal page, in their own browser with their own wallet. */
@@ -251,7 +259,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     expect(await db.listTextDeals({ shopperKey: o.S.phone })).toEqual([]);
     const secrets = out.flatMap((m) => m.text.match(/\/t\/([\w-]{20,})/)?.[1] ?? []);
     expect(secrets.length).toBeGreaterThan(3);
-    const kept = [logs.join("\n"), JSON.stringify(shopSessions.allSessions()), JSON.stringify(travSessions.allSessions()), JSON.stringify(await o.deal())].join("\n");
+    const kept = [logs.join("\n"), JSON.stringify(shopSessions.allSessions()), JSON.stringify(travSessions.allSessions()), JSON.stringify(await o.deal()), JSON.stringify(await db.kvLoad("shopper_session"))].join("\n");
     for (const x of secrets) expect(kept).not.toContain(x);
   }, 90_000);
 
@@ -271,10 +279,16 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     const saved = new Map<string, any>();
     await (await import("../../traveler-agent/src/session-store.mts")).loadSessionsFromStore(saved);
     expect([...saved.values()].find((x) => x.phone === o.T.phone)?.feeAsk).toMatchObject({ offerId: o.offerId, cents: 800 });
+    // So does the shopper's. Their "yes" still counts, and they aren't asked twice.
+    await restartShopper();
+    for (let i = 0; i < 2; i++) await tick();
+    expect(o.heard("shopper").filter((t) => /fee instead of/.test(t))).toHaveLength(1);
     await o.shopper("yes");
     await hears(o, "traveler", /shopper agreed to \$8\.00 for Book/);
     await hears(o, "shopper", /The total is \$20\.70/);
     await hears(o, "traveler", /You’ll get \$18\.00 in test USDC for Book/);
+    await restartShopper();
+    await o.shopper("deal"); // and a new link still works after another restart
     const buyer = await open(lastLink(o, "shopper"));
     expect(await buyer.api("")).toMatchObject({ total: "$20.70", mnbrFee: "$2.70" });
     expect(await o.offer()).toMatchObject({ status: "accepted", travelerFeeCents: 800, totalCents: 2070 });
