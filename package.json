@@ -36,5 +36,16 @@
   },
   "dependencies": {
     "tsx": "^4.23.1"
+  },
+  "overrides": {
+    "ws": "^8.23.1",
+    "inngest": {
+      "zod": "^4.6.7",
+      "@opentelemetry/auto-instrumentations-node": "^0.81.2"
+    },
+    "@prisma/config": {
+      "effect": "^3.22.1",
+      "deepmerge-ts": "^8.0.0"
+    }
   }
 }
