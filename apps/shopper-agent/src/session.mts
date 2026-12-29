@@ -82,6 +82,8 @@ export type Session = {
   funded?: boolean;
   ranked?: RankedTraveler[];
   extendCandidate?: RankedTraveler;
+  /** The shopper said no to a trip on this day (ms), so don’t ask about it or anything later. */
+  tooLateMs?: number;
   chosenTravelerId?: string;
   /** Travelers already offered this request (decline / timeout). Do not re-offer. */
   triedTravelerIds?: string[];
@@ -213,11 +215,10 @@ export function getOrCreateSession(
 
 export function resetSession(s: Session) {
   s.datePickerMonth = undefined;
-  const lastHandoverCity = s.deliveryCity;
   s.step = "idle";
   s.searchQuery = undefined;
   s.shoppingCity = undefined;
-  s.deliveryCity = lastHandoverCity;
+  s.deliveryCity = undefined; // asked for each order: keeping an old one sent orders to the wrong place
   s.deadline = undefined;
   s.maxFeeCents = undefined;
   s.feeAsk = undefined;
@@ -232,6 +233,7 @@ export function resetSession(s: Session) {
   s.funded = undefined;
   s.ranked = undefined;
   s.extendCandidate = undefined;
+  s.tooLateMs = undefined;
   s.chosenTravelerId = undefined;
   s.triedTravelerIds = undefined;
   s.offer = undefined;
