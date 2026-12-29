@@ -157,7 +157,7 @@ function offerFitsThisTraveler(
   s: Session,
   offer: { travelerId?: string | null; destinationCity?: string | null },
 ): boolean {
-  if (!offerBelongsToTraveler(offer, s.phone)) return false;
+  if (!offerBelongsToTraveler(offer, sessionKey(s.phone))) return false;
   const dest = travelerDestination(s);
   if (dest && offer.destinationCity && !sameMetro(offer.destinationCity, dest)) return false;
   return true;
@@ -292,7 +292,7 @@ export async function syncTravelerMarketplace(): Promise<void> {
   for (const s of allSessions()) {
     if (!s.chatId) continue;
     await tellFeeAnswer(s, say);
-    const open = await getOpenOfferForTraveler(s.phone);
+    const open = await getOpenOfferForTraveler(sessionKey(s.phone));
     if (open && !open.notifiedTraveler && offerFitsThisTraveler(s, open)) {
       await updateOffer(open.id, { notifiedTraveler: true });
       rememberItem(stayOf(s), open.item);
@@ -302,7 +302,7 @@ export async function syncTravelerMarketplace(): Promise<void> {
       continue;
     }
 
-    const carry = await getActiveOfferForTraveler(s.phone);
+    const carry = await getActiveOfferForTraveler(sessionKey(s.phone));
     if (carry?.status !== "funded") continue;
     if (isTextDealOffer(carry)) continue; // syncPageDeals
     if (isChatOrder(carry)) continue; // syncDeliveries; test money must never reach startTravelerBuy
@@ -424,8 +424,8 @@ async function tryHandleMarketplaceOffer(
   text: string,
   io: { reply: typeof reply; say: typeof say },
 ): Promise<boolean> {
-  const open = await getOpenOfferForTraveler(s.phone);
-  const active = await getActiveOfferForTraveler(s.phone);
+  const open = await getOpenOfferForTraveler(sessionKey(s.phone));
+  const active = await getActiveOfferForTraveler(sessionKey(s.phone));
   const listed = open && offerFitsThisTraveler(s, open) ? open : null;
   const inFlight =
     active &&
@@ -517,7 +517,7 @@ async function tryHandleMarketplaceOffer(
 
   if (carry.status === "funded") {
     if (isChatOrder(carry)) {
-      const waiting = (await listChatOrders({ travelerId: s.phone })).filter((o) => ["funded", "purchased", "arrived"].includes(o.stage));
+      const waiting = (await listChatOrders({ travelerId: sessionKey(s.phone) })).filter((o) => ["funded", "purchased", "arrived"].includes(o.stage));
       if (!waiting.length) return false; // nothing for them to do; let them plan trips
       await io.say(s, ...waiting.map(nextStep));
       return true;

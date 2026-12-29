@@ -1,5 +1,6 @@
 /** A traveler asks for a higher fee, through the real chat code of both agents and their shared offers. */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,10 +38,11 @@ let n = 0;
 /** A $100 book to Lagos with a $20 fee, offered to Ama. Kofi is next in line. */
 async function offered() {
   const id = ++n;
-  const S = { phone: `usr_shop${id}`, chatId: `cs${id}` };
-  const people = ["Ama", "Kofi"].map((name) => ({ name, phone: `usr_${name}${id}`, chatId: `c${name}${id}` }));
+  // Relay names people by UUID, and the agents store only its digits.
+  const S = { phone: randomUUID(), chatId: `cs${id}` };
+  const people = ["Ama", "Kofi"].map((name) => ({ name, phone: randomUUID(), chatId: `c${name}${id}` }));
   market.trips = people.map((p, i) => ({
-    id: p.phone, travelerId: p.phone, travelerName: p.name, originCity: "Paris", destinationCity: "Lagos", departureDate: new Date(Date.now() + (3 + i) * 24 * HOUR), optedIn: true, status: "upcoming",
+    id: p.phone, travelerId: travSessions.sessionKey(p.phone), travelerName: p.name, originCity: "Paris", destinationCity: "Lagos", departureDate: new Date(Date.now() + (3 + i) * 24 * HOUR), optedIn: true, status: "upcoming",
   }));
   for (const p of people) travSessions.getOrCreateSession(p.phone, p.chatId, { channel: "relay" });
   const s = getOrCreateSession(S.phone, S.chatId, { channel: "relay" });
@@ -51,7 +53,7 @@ async function offered() {
   });
   const shopper = (text: string) => shop.handleInbound({ ...S, text, channel: "relay" });
   await shopper("$20");
-  const [first, second] = s.chosenTravelerId === people[0]!.phone ? people : [...people].reverse();
+  const [first, second] = s.chosenTravelerId === travSessions.sessionKey(people[0]!.phone) ? people : [...people].reverse();
   const texts = (p: { phone: string; chatId: string }) => (text: string) => trav.handleInbound({ phone: p.phone, chatId: p.chatId, text, channel: "relay" });
   const heard = (p: { chatId: string }) => out.filter((m) => m.to === p.chatId).map((m) => m.text).join("\n");
   await sync();
@@ -98,7 +100,7 @@ describe("a traveler asks for a higher fee", () => {
     expect((await getOffer(o.offerId))!.status).toBe("declined");
     expect(o.toTraveler()).toMatch(/\$35\.00 for Book wasn’t agreed, so you’re not bringing it/);
     expect(o.toNext()).toMatch(/Traveler earnings \$20\.00/);
-    expect(await o.offer()).toMatchObject({ travelerId: o.second.phone, travelerFeeCents: 2_000, totalCents: 12_000, status: "offered" });
+    expect(await o.offer()).toMatchObject({ travelerId: travSessions.sessionKey(o.second.phone), travelerFeeCents: 2_000, totalCents: 12_000, status: "offered" });
   });
 
   it("a yes covers only the traveler who asked", async () => {
@@ -110,7 +112,7 @@ describe("a traveler asks for a higher fee", () => {
     o.s.step = "await_pay_confirm";
     vi.useFakeTimers({ now: Date.now() + 20 * 60_000, toFake: ["Date"] }); // they don't pay in time
     await sync();
-    expect(await o.offer()).toMatchObject({ travelerId: o.second.phone, travelerFeeCents: 2_000 });
+    expect(await o.offer()).toMatchObject({ travelerId: travSessions.sessionKey(o.second.phone), travelerFeeCents: 2_000 });
     expect(o.s.maxFeeCents).toBe(2_000);
   });
 
@@ -148,7 +150,7 @@ describe("a traveler asks for a higher fee", () => {
     expect(o.toShopper()).toMatch(/That traveler can’t bring it any more/);
     expect(o.toShopper()).not.toMatch(/Fund/);
     expect(o.toTraveler()).not.toMatch(/agreed/);
-    expect((await o.offer()).travelerId).toBe(o.second.phone);
+    expect((await o.offer()).travelerId).toBe(travSessions.sessionKey(o.second.phone));
   });
 
   it("lets the shopper call the whole order off, and tells the traveler", async () => {
@@ -171,8 +173,8 @@ describe("a traveler asks for a higher fee", () => {
     await sync();
     expect((await getOffer(o.offerId))!.status).toBe("expired");
     expect(o.toTraveler()).toMatch(/wasn’t agreed/);
-    expect((await o.offer()).travelerId).toBe(o.second.phone);
-    expect(await getActiveOfferForTraveler(o.first.phone)).toBeNull();
+    expect((await o.offer()).travelerId).toBe(travSessions.sessionKey(o.second.phone));
+    expect(await getActiveOfferForTraveler(travSessions.sessionKey(o.first.phone))).toBeNull();
   });
 
   it("adds MNBR's fee to the new total, and doesn't ask for more than one order may cost", async () => {
@@ -187,6 +189,6 @@ describe("a traveler asks for a higher fee", () => {
     await sync();
     expect(b.toShopper()).not.toMatch(/asks for a/);
     expect(b.toTraveler()).toMatch(/\$400\.00 for Book wasn’t agreed/);
-    expect(await b.offer()).toMatchObject({ travelerId: b.second.phone, travelerFeeCents: 2_000 });
+    expect(await b.offer()).toMatchObject({ travelerId: travSessions.sessionKey(b.second.phone), travelerFeeCents: 2_000 });
   });
 });
