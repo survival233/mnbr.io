@@ -70,8 +70,8 @@ the terminal.
 
 | Setting | Meaning |
 |---|---|
-| `PLUGIN_PUBLIC_URL` | Its https address once online |
-| `RESEND_API_KEY`, `PLUGIN_EMAIL_FROM` | Email the codes. Required online |
+| `PLUGIN_PUBLIC_URL` | Its https address once online. On Render it is found by itself |
+| `RESEND_API_KEY`, `PLUGIN_EMAIL_FROM` | Email the codes. Online without them, assistants can’t connect and the page works only for [deals agreed by text](#deals-agreed-by-text) |
 | `PLUGIN_BASE_RPC_URL`, `PLUGIN_BASE_LOCKBOX` | Take payments on Base Sepolia: a connection to it and the lockbox there |
 | `PLUGIN_ETHEREUM_RPC_URL`, `PLUGIN_ETHEREUM_LOCKBOX` | The same for Ethereum Sepolia |
 | `PLUGIN_AVALANCHE_RPC_URL`, `PLUGIN_AVALANCHE_LOCKBOX` | The same for Avalanche Fuji |
@@ -79,6 +79,18 @@ the terminal.
 | `PLUGIN_PROXIES` | Proxies in front of it, so rate limits see the real caller |
 
 Networks without settings aren't offered. Only Base Sepolia has a public lockbox so far.
+
+### On Render
+A paid web service in the same region as the database: the free kind sleeps, and paying out
+finished deals has to keep running.
+
+| Render setting | Value |
+|---|---|
+| Build | `npm install --include=dev && npm run db:generate` |
+| Pre-deploy | `npm run migrate:deploy -w @manebra/db` |
+| Start | `node --import tsx apps/assistant-plugin/src/main.mts` (about 340 MB; through `npm` it is nearer 430) |
+| Health check | `/health` |
+| Environment | `NODE_VERSION=22`, `DATABASE_URL` and `DIRECT_URL` (the agents' database), `PLUGIN_PROXIES=1`, and the payment settings above |
 
 ### Adding a network
 Everything about a network is in [networks.ts](src/payments/networks.ts). That list holds test

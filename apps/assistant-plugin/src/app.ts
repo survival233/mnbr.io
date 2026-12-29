@@ -20,7 +20,8 @@ import { buildServer } from "./tools";
 export type AppOptions = {
   /** Where people reach this service, e.g. https://plugin.example.com */
   publicUrl: URL;
-  sendCode: SendCode;
+  /** Null: nobody can sign in by email, so the only way in is a private link to one deal. */
+  sendCode: SendCode | null;
   /** How many proxies sit in front, so limits apply to the real caller. */
   proxies?: number;
   /** The networks deals can be paid on. Without any, people can agree deals but not pay. */
@@ -45,7 +46,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
     res.cookie(cookieName(flow), browser, { httpOnly: true, sameSite: "lax", secure, path: "/signin", maxAge: 20 * 60_000 });
   const auth = createAuth({
     resource,
-    sendCode,
+    sendCode: sendCode ?? (async () => { throw new Error("email sign-in is off"); }),
     showStart(res, signIn, client, browser) {
       remember(res, signIn.id, browser);
       emailPage(res, signIn, client);
@@ -57,7 +58,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
   app.set("trust proxy", proxies);
 
   app.get("/health", (_req, res) => void res.json({ ok: true }));
-  app.use(mcpAuthRouter({ provider: auth.provider, issuerUrl: publicUrl, resourceServerUrl: resource, resourceName: "MNBR" }));
+  if (sendCode) app.use(mcpAuthRouter({ provider: auth.provider, issuerUrl: publicUrl, resourceServerUrl: resource, resourceName: "MNBR" }));
 
   // ── sign-in pages ──────────────────────────────────────────────────────────
   const pages = express.Router();
@@ -105,7 +106,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
     res.clearCookie(cookieName(signIn.id), { path: "/signin" });
     res.redirect(303, await auth.deny(signIn));
   }));
-  app.use("/signin", pages);
+  if (sendCode) app.use("/signin", pages);
 
   // ── the deal page, where people approve in their own wallet ─────────────────
   if (deals) {
@@ -120,7 +121,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
       const id = String(req.params.id);
       if (!ID.test(id)) return messagePage(res, 404, "Not found", "Check the link your assistant gave you.");
       if (await auth.sessionUser(cookie(req, SESSION))) return dealPage(res);
-      if (await isTextDeal(id)) return messagePage(res, 401, "Open your private link", LOST);
+      if (!sendCode || (await isTextDeal(id))) return messagePage(res, 401, "Open your private link", LOST);
       const { signIn, browser } = await auth.startWeb(`/deal/${id}`);
       remember(res, signIn.id, browser);
       emailPage(res, signIn, null);
@@ -174,6 +175,9 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
     });
   }
 
+  const finished = () => Object.assign(app, { settleDue: async () => deals?.settleDue() });
+  if (!sendCode) return finished();
+
   // ── the address assistants use ─────────────────────────────────────────────
   const signedIn = requireBearerAuth({ verifier: auth.provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource) });
   const perPerson = rateLimit({
@@ -195,5 +199,5 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
   });
   app.all("/mcp", signedIn, (_req, res) => void res.status(405).set("allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
 
-  return Object.assign(app, { settleDue: async () => deals?.settleDue() });
+  return finished();
 }

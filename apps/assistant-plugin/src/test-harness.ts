@@ -24,7 +24,7 @@ export const LAPTOP = {
 export const TRIP = { fromCity: "Newark", fromCountry: "US", toCity: "Tema", toCountry: "GH", departOn: inDays(5), spareKg: 10 };
 export const terms = { travelerFeeUsd: 40, deliverBy: inDays(8) };
 
-export async function startHarness(chains?: Chain[]) {
+export async function startHarness(chains?: Chain[], { email = true } = {}) {
   process.env.DATABASE_URL = testDatabase;
   const { prisma } = await import("@manebra/db");
   const { createApp } = await import("./app");
@@ -34,7 +34,7 @@ export async function startHarness(chains?: Chain[]) {
   await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
   const origin = `http://localhost:${(http.address() as { port: number }).port}`;
   // Tests share one address; pretend each request came through a proxy from its own.
-  const app = createApp({ publicUrl: new URL(origin), sendCode: async (e, c) => void codes.set(e, c), proxies: 1, chains });
+  const app = createApp({ publicUrl: new URL(origin), sendCode: email ? async (e, c) => void codes.set(e, c) : null, proxies: 1, chains });
   let n = 0;
   http.on("request", (req, res) => {
     req.headers["x-forwarded-for"] ??= `10.0.${(n >> 8) & 255}.${n++ & 255}`;

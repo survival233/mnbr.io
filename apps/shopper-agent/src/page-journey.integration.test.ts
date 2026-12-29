@@ -59,7 +59,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     const chain: Chain = createChain({
       network: "base", rpcUrl: fork!, lockbox: LOCKBOX, treasury, arbitrator: privateKeyToAccount(generatePrivateKey()).address, relayerKey,
     });
-    h = await startHarness([chain]);
+    h = await startHarness([chain], { email: false }); // how it runs online without an email service
     Object.assign(process.env, {
       DEAL_PAGE_URL: h.origin, DEMO_LOCAL_CHAIN: "0", SHOPPER_SESSIONS_PATH: join(dir, "s.json"), TRAVELER_SESSIONS_PATH: join(dir, "t.json"),
     });
