@@ -10,7 +10,7 @@ import { assets } from "./assets";
 import { createAuth } from "./auth";
 import type { SendCode } from "./email";
 import { agreements, setDealUrl } from "./market";
-import { codePage, dealPage, emailPage, messagePage } from "./pages";
+import { codePage, dealPage, emailPage, linkPage, messagePage } from "./pages";
 import type { Chain } from "./payments/chain";
 import { createDeals, type Step } from "./payments/deals";
 import { Refused } from "./places";
@@ -121,7 +121,7 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
       const id = String(req.params.id);
       if (!ID.test(id)) return messagePage(res, 404, "Not found", "Check the link your assistant gave you.");
       if (await auth.sessionUser(cookie(req, SESSION))) return dealPage(res);
-      if (!sendCode || (await isTextDeal(id))) return messagePage(res, 401, "Open your private link", LOST);
+      if (!sendCode || (await isTextDeal(id))) return linkPage(res, LOST);
       const { signIn, browser } = await auth.startWeb(`/deal/${id}`);
       remember(res, signIn.id, browser);
       emailPage(res, signIn, null);
@@ -132,6 +132,12 @@ export function createApp({ publicUrl, sendCode, proxies = 0, chains = [] }: App
       if (!found) return messagePage(res, 404, "This link doesn't work any more", LOST);
       keepSession(res, await auth.startSession(found.userId));
       res.set({ "cache-control": "no-store", "referrer-policy": "no-referrer" }).redirect(303, `/deal/${found.dealId}`);
+    });
+    // The same link, pasted into a browser that isn't signed in yet.
+    app.post("/open", starts, express.urlencoded({ extended: false, limit: "10kb" }), (req, res) => {
+      const secret = /\/t\/([\w-]{43})(?![\w-])/.exec(typeof req.body?.link === "string" ? req.body.link.slice(0, 500) : "")?.[1];
+      if (!secret) return linkPage(res, LOST, "That isn't an MNBR private link. Copy the whole link from your messages and paste it again.");
+      res.set({ "cache-control": "no-store", "referrer-policy": "no-referrer" }).redirect(303, `/t/${secret}`);
     });
     app.get("/assets/:name", async (req, res) => {
       const file = (await assets()).get(String(req.params.name));

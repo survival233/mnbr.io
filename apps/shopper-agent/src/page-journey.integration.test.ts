@@ -312,6 +312,12 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     // Without the link, the page doesn't offer an email sign-in that couldn't work.
     const bare = await fetch(`${h.origin}${mine.path}`);
     expect([bare.status, await bare.text()]).toEqual([401, expect.stringContaining("text DEAL")]);
+    // Inside a wallet app's own browser they can paste the link instead.
+    const paste = (link: string) => fetch(`${h.origin}/open`, { method: "POST", redirect: "manual", body: new URLSearchParams({ link }) });
+    const newest = /\/t\/[\w-]+/.exec(lastLink(a, "shopper"))![0];
+    const pasted = await paste(` Pay here: https://somewhere.else${newest} `);
+    expect([pasted.status, pasted.headers.get("location")]).toEqual([303, newest]);
+    for (const wrong of ["", "hello", "https://somewhere.else/", `/t/${"x".repeat(42)}`, `/t/${"x".repeat(44)}`]) expect((await paste(wrong)).status).toBe(400);
     clock(Date.now() + 8 * DAY);
     expect((await open(lastLink(a, "shopper"))).status).toBe(404);
   }, 60_000);
