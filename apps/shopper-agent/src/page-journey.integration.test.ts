@@ -5,6 +5,7 @@
  *   anvil --fork-url https://sepolia.base.org --port 8573
  *   TEST_DATABASE_URL=… TEST_FORK_URL=http://127.0.0.1:8573 npm test -w @manebra/shopper-agent
  */
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,22 +101,23 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
   let n = 0;
   async function agreed(reply = "yes") {
     const id = `${process.pid}${Math.floor(performance.now())}${++n}`;
-    const S = { phone: `usr_s${id}`, chatId: `cs${id}` };
-    const T = { phone: `usr_t${id}`, chatId: `ct${id}` };
+    const S = { phone: randomUUID(), chatId: `cs${id}` };
+    const T = { phone: randomUUID(), chatId: `ct${id}` };
+    const travelerId = travSessions.sessionKey(T.phone); // the agents store only the digits of a UUID
     await db.upsertLiveTrip({
-      travelerId: T.phone, travelerName: "Ama", originCity: "Paris", destinationCity: "Lagos", departureDate: new Date(Date.now() + 5 * DAY), optedIn: true,
+      travelerId, travelerName: "Ama", originCity: "Paris", destinationCity: "Lagos", departureDate: new Date(Date.now() + 5 * DAY), optedIn: true,
     });
     const s = shopSessions.getOrCreateSession(S.phone, S.chatId, { channel: "relay" });
     const offerId = `req-${id}`;
     Object.assign(s, {
-      step: "await_traveler_decision", bidId: offerId, chosenTravelerId: T.phone, ranked: [], deliveryCity: "Lagos", shoppingCity: "Paris",
+      step: "await_traveler_decision", bidId: offerId, chosenTravelerId: travelerId, ranked: [], deliveryCity: "Lagos", shoppingCity: "Paris",
       deadline: new Date(Date.now() + 8 * DAY), maxFeeCents: 500, category: "books_media",
       selected: { listingId: "t:1", productTitle: "Book", storeName: "Test", priceCents: 1000, taxCents: 0, includesTax: true, productUrl: "https://shop.example.com/book" },
     });
     await db.writeOffer({
-      id: offerId, travelerId: T.phone, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1725,
+      id: offerId, travelerId, travelerName: "Ama", item: "Book", itemCostCents: 1000, travelerFeeCents: 500, totalCents: 1725,
       needBy: null, destinationCity: "Lagos", bidId: offerId, escrowId: "", handoverCode: "", status: "offered",
-      shopperKey: S.phone, shopperChatId: S.chatId, notifiedShopper: false, notifiedTraveler: true, notifiedTravelerFunded: false,
+      shopperKey: shopSessions.sessionKey(S.phone), shopperChatId: S.chatId, notifiedShopper: false, notifiedTraveler: true, notifiedTravelerFunded: false,
     });
     const me = {
       s, S, T, offerId,
@@ -203,8 +205,8 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
   it("goes from yes to payout, each person paying or being paid in their own wallet", async () => {
     const o = await agreed();
     // A real card on file, which an order paid with test money must never touch.
-    await db.setConnectedCard({ identity: o.T.phone, agentcardUserId: "card-user", isDefault: true });
-    expect(await db.getTravelerCard(o.T.phone)).toBeTruthy();
+    await db.setConnectedCard({ identity: travSessions.sessionKey(o.T.phone), agentcardUserId: "card-user", isDefault: true });
+    expect(await db.getTravelerCard(travSessions.sessionKey(o.T.phone))).toBeTruthy();
     await hears(o, "shopper", /The total is \$17\.25/);
     await hears(o, "traveler", /You’ll get \$15\.00 in test USDC for Book/);
     expect(lastLink(o, "shopper")).not.toBe(lastLink(o, "traveler"));
@@ -256,7 +258,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     }
     expect(buy).not.toHaveBeenCalled();
     expect(o.heard("traveler").join("\n")).not.toMatch(/Shop with your card|handover code/);
-    expect(await db.listTextDeals({ shopperKey: o.S.phone })).toEqual([]);
+    expect(await db.listTextDeals({ shopperKey: shopSessions.sessionKey(o.S.phone) })).toEqual([]);
     const secrets = out.flatMap((m) => m.text.match(/\/t\/([\w-]{20,})/)?.[1] ?? []);
     expect(secrets.length).toBeGreaterThan(3);
     const kept = [logs.join("\n"), JSON.stringify(shopSessions.allSessions()), JSON.stringify(travSessions.allSessions()), JSON.stringify(await o.deal()), JSON.stringify(await db.kvLoad("shopper_session"))].join("\n");
@@ -338,7 +340,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     await o.traveler("cancel");
     expect(o.heard("traveler").at(-1)).toMatch(/not bringing Book/);
     await hears(o, "shopper", /Ama can’t bring Book any more. You weren’t charged/);
-    expect(o.s.triedTravelerIds).toContain(o.T.phone);
+    expect(o.s.triedTravelerIds).toContain(travSessions.sessionKey(o.T.phone));
     expect(o.s.pageOrder).toBeUndefined();
   }, 60_000);
 

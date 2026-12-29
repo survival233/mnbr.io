@@ -68,7 +68,7 @@ const numbered = (lines: string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join
 export async function onDeliveryText(s: Session, text: string, say: Say): Promise<boolean> {
   if (!kvConfigured()) return false;
   const t = text.trim();
-  const mine = () => listChatOrders({ travelerId: s.phone });
+  const mine = () => listChatOrders({ travelerId: sessionKey(s.phone) });
   const asked = s.problemAsk;
   if (asked) {
     s.problemAsk = undefined;
