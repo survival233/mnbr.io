@@ -76,6 +76,13 @@ ${resend}${cancelForm(s)}`, s.redirectUri);
 export const messagePage = (res: Response, status: number, title: string, text: string) =>
   send(res, status, title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
 
+/** For someone whose browser isn't signed in, such as the one inside a wallet app. */
+export const linkPage = (res: Response, text: string, error?: string, status = error ? 400 : 401) =>
+  send(res, status, "Open your private link", `<h1>Open your private link</h1><p>${esc(text)}</p>
+${problem(error)}<form method="post" action="/open">
+<label for="link">Your private link</label><input id="link" name="link" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="500" placeholder="Paste it here" required>
+<button>Open my deal</button></form>`);
+
 /**
  * The deal page. Its script talks to the person's own wallet, so unlike the sign-in pages it
  * may load our own script and reach Coinbase's wallet service. Nothing else.
@@ -93,7 +100,7 @@ export function dealPage(res: Response) {
 const DEAL_STYLE = `
 main{max-width:460px}h2{font-size:16px;margin:24px 0 8px}dl{margin:0 0 16px;display:grid;grid-template-columns:1fr auto;row-gap:6px}dt{color:var(--soft);padding-right:16px}dd{margin:0;text-align:right;overflow-wrap:anywhere}
 .total{font-weight:700;color:var(--ink);border-top:1px solid var(--line);padding-top:8px}.test{display:inline-block;font-size:13px;border:1px solid var(--line);border-radius:99px;padding:2px 10px;margin:0 0 14px;color:var(--soft)}
-.now{border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px}.now p:last-child{margin:0}fieldset{border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 16px}fieldset label{display:block;padding:6px 0;margin:0;cursor:pointer}fieldset input{display:inline;width:auto;margin:0 6px 0 0}fieldset small{color:var(--soft)}.now strong{display:block;margin:0 0 4px}
+.now{border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px}.now p:last-child{margin:0}fieldset{border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 16px}fieldset label{display:block;padding:6px 0;margin:0;cursor:pointer}fieldset input{display:inline;width:auto;margin:0 6px 0 0}fieldset small{color:var(--soft)}.now ol{margin:0 0 12px;padding-left:20px;color:var(--soft)}.now li{margin:0 0 6px}button.wallet+.now{margin-top:8px}.now+button{margin-top:0}.now strong{display:block;margin:0 0 4px}
 button+button{margin-top:8px}button.second{background:none;color:var(--ink);border:1px solid var(--line)}button:disabled{opacity:.55;cursor:default}
 button.wallet{display:flex;align-items:center;gap:10px;background:none;color:var(--ink);border:1px solid var(--line);text-align:left}button.wallet img{width:24px;height:24px;border-radius:6px}
 details{border-top:1px solid var(--line);padding:12px 0 0;margin-top:20px}summary{cursor:pointer;color:var(--soft)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monospace}code{font:13px ui-monospace,monospace;overflow-wrap:anywhere}a{color:inherit}`;

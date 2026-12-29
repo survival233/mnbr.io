@@ -48,6 +48,22 @@ window.addEventListener("eip6963:announceProvider", (e) => {
   render();
 });
 window.dispatchEvent(new Event("eip6963:requestProvider"));
+// Some wallet apps' own browsers only offer the older way in.
+const older = () => {
+  const p = (window as { ethereum?: Provider }).ethereum;
+  if (wallets.size > 1 || typeof p?.request !== "function") return;
+  wallets.set("older", { name: "The wallet in this browser", get: async () => p });
+  render();
+};
+setTimeout(older, 500);
+window.addEventListener("ethereum#initialized", () => setTimeout(older, 500), { once: true });
+
+const onPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+/** Wallets already in this browser come first, because they work without leaving the page. */
+const installed = () => [...wallets].filter(([key]) => key !== "coinbase").map(([, w]) => w);
+const hasMetaMask = () => [...wallets.keys()].some((key) => key.startsWith("io.metamask"));
+/** Which "how do I use this wallet" steps are open. */
+let help: "" | "metamask" | "other" = "";
 
 /** Every network on offer, with this deal's own first. */
 const chainIds = () => [...new Set([...(view.network ? [view.network.chainId] : []), ...view.choices.map((c) => c.chainId)])];
@@ -176,6 +192,28 @@ const SURE: Partial<Record<Step, (v: View) => string>> = {
   report: () => "Report a problem? The arbitrator will decide who gets the money. You can't undo this.",
 };
 
+/** How to use a wallet this browser doesn't have. The private link isn't known here, so it is never sent to a wallet company. */
+function walletHelp(which: "metamask" | "other") {
+  const metamask = which === "metamask";
+  const link = (href: string, text: string) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+  const steps: (Node | string)[][] = onPhone
+    ? [
+        ["Copy your MNBR link from your chat."],
+        metamask ? [link(`https://link.metamask.io/dapp/${location.host}${location.pathname}`, "Open MetaMask"), ". This page opens inside it."] : ["Open your wallet app and find its browser. It may be called Browser, Explore or Discover."],
+        [metamask ? "Paste your link there if it asks." : "Paste your link there."],
+        [`Choose ${metamask ? "MetaMask" : "your wallet"} on this page.`],
+      ]
+    : [
+        metamask ? ["Add MetaMask to this browser from ", link("https://metamask.io/download", "metamask.io"), "."] : ["Add your wallet to this browser from its official website."],
+        ["Reload this page."],
+        [`Choose ${metamask ? "MetaMask" : "your wallet"} here.`],
+      ];
+  return el("div", { className: "now", role: "note" },
+    el("strong", {}, metamask ? "Use MetaMask" : "Use another wallet"),
+    el("ol", {}, ...steps.map((s) => el("li", {}, ...s))),
+    el("p", {}, "Your link is private, so paste it only into your own wallet app or browser. MNBR never asks for your recovery phrase."));
+}
+
 const freeCoins = (v: View) => [
   el("p", {}, "Get it free: open ", el("a", { href: v.network!.faucet.url, target: "_blank", rel: "noopener noreferrer" }, v.network!.faucet.name),
     `, choose ${v.network!.faucet.choose}, and paste your wallet address:`),
@@ -189,6 +227,7 @@ async function run(work: () => Promise<void>) {
   try {
     await work();
     choosing = false;
+    help = "";
   } catch (e: any) {
     problem = e?.code === 4001 ? "You closed the request in your wallet. Nothing happened." : String(e?.message ?? "That didn't work. Try again.").slice(0, 300);
   }
@@ -236,18 +275,25 @@ function render() {
     picker && v.canChangeWallet && networks(),
     choosing && v.canChangeWallet && Boolean(v.wallet) && button("Save networks", () => void run(() => save(v.wallet!))),
     ...(picker
-      ? [...wallets.values()].map((w) => {
-          const b = button("", () => void run(() => connect(w)), "wallet");
-          if (w.icon) b.append(el("img", { src: w.icon, alt: "" }));
-          b.append(w.name);
-          return b;
-        })
+      ? [
+          ...[...installed(), wallets.get("coinbase")!].map((w) => {
+            const b = button("", () => void run(() => connect(w)), "wallet");
+            if (w.icon) b.append(el("img", { src: w.icon, alt: "" }));
+            b.append(w.name);
+            return b;
+          }),
+          ...([["metamask", "MetaMask"], ["other", "Another wallet"]] as const).filter(([key]) => key === "other" || !hasMetaMask()).flatMap(([key, name]) => {
+            const b = button(name, () => { help = help === key ? "" : key; render(); }, "wallet");
+            b.setAttribute("aria-expanded", String(help === key));
+            return help === key ? [b, walletHelp(key)] : [b];
+          }),
+        ]
       : steps.map((s, i) =>
           button(LABEL[s](v), () => {
             const sure = SURE[s]?.(v);
             if (!sure || confirm(sentences(sure))) void run(() => approve(s));
           }, i > 0 || s === "cancel" || s === "report" ? "second" : ""))),
-    choosing && Boolean(v.wallet) && button("Back", () => { choosing = false; ticked = null; problem = ""; render(); }, "plain"),
+    choosing && Boolean(v.wallet) && button("Back", () => { choosing = false; ticked = null; problem = ""; help = ""; render(); }, "plain"),
     el("h2", {}, "The deal"),
     n && el("dl", {}, ...row("Network", `${n.fullName} (test)`)),
     n && el("p", {}, `The payment, the payout and any refund all happen on ${n.name}.`),
