@@ -81,13 +81,14 @@ the terminal.
 Networks without settings aren't offered. Only Base Sepolia has a public lockbox so far.
 
 ### On Render
-A paid web service in the same region as the database: the free kind sleeps, and paying out
-finished deals has to keep running.
+A web service in the same region as the database. The free kind is enough for testing, but it
+sleeps after 15 minutes without visitors: links open slowly, and payouts and "the money is locked"
+wait until someone opens the page. Use a paid one for real people.
 
 | Render setting | Value |
 |---|---|
 | Build | `npm install --include=dev && npm run db:generate` |
-| Pre-deploy | `npm run migrate:deploy -w @manebra/db` |
+| Pre-deploy | `npm run migrate:deploy -w @manebra/db`. The free kind has no pre-deploy step, so add it to the end of Build with `&&` |
 | Start | `node --import tsx apps/assistant-plugin/src/main.mts` (about 340 MB; through `npm` it is nearer 430) |
 | Health check | `/health` |
 | Environment | `NODE_VERSION=22`, `DATABASE_URL` and `DIRECT_URL` (the agents' database), `PLUGIN_PROXIES=1`, and the payment settings above |
