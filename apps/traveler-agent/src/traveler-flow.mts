@@ -1,4 +1,4 @@
-import { hidePrivateLinks, HANDOVER_MAX_ATTEMPTS, verifyStoredHandoverCode } from "@manebra/shared";
+import { formatUsd, hidePrivateLinks, HANDOVER_MAX_ATTEMPTS, verifyStoredHandoverCode } from "@manebra/shared";
 import * as linq from "./linq-client.mts";
 import * as relay from "./relay-client.mts";
 import {
@@ -18,6 +18,8 @@ import {
   getActiveOfferForTraveler,
   acceptOfferIfOpen,
   updateOffer,
+  getOffer,
+  moveOffer,
   getTravelerCard,
   setConnectedCard,
   isChatOrder,
@@ -39,6 +41,7 @@ import {
   rememberOffer,
   rememberWait,
   travelerAsk,
+  parseFeeAsk,
   guestCityName,
   TRAVELER_SKU_GONE,
   TRAVELER_OVER_CAP,
@@ -178,6 +181,7 @@ function requestInvite(s: Session, offer: {
     itemCents: offer.itemCostCents ?? 0,
     earningsCents: offer.travelerFeeCents || 0,
     customs: travelerCustoms(s, offer, dest),
+    canAskMore: true,
   });
 }
 
@@ -287,6 +291,7 @@ export async function postCommerceMessageToTraveler(identity: string, text: stri
 export async function syncTravelerMarketplace(): Promise<void> {
   for (const s of allSessions()) {
     if (!s.chatId) continue;
+    await tellFeeAnswer(s, say);
     const open = await getOpenOfferForTraveler(s.phone);
     if (open && !open.notifiedTraveler && offerFitsThisTraveler(s, open)) {
       await updateOffer(open.id, { notifiedTraveler: true });
@@ -355,6 +360,65 @@ export async function attachWebhookCardToWaitingTravelers(webhookIdentity?: stri
 
 const WAIT_FOR_PAYMENT = "The shopper hasn’t paid yet, so don’t buy it yet. I’ll text you when they have.";
 
+/** How long the shopper has to answer a fee the traveler asked for. */
+const FEE_ANSWER_MS = 2 * 60 * 60_000;
+
+/** Once the shopper has answered the fee this traveler asked for, or run out of time, say so. */
+async function tellFeeAnswer(s: Session, tell: typeof say): Promise<void> {
+  const ask = s.feeAsk;
+  if (!ask) return;
+  let offer = await getOffer(ask.offerId);
+  if (offer?.status === "countered") {
+    if (Date.now() - ask.at < FEE_ANSWER_MS) return;
+    offer = (await moveOffer(ask.offerId, "countered", { status: "expired", notifiedShopper: false })) ?? (await getOffer(ask.offerId));
+  }
+  if (s.feeAsk !== ask) return; // another check already told them
+  s.feeAsk = undefined;
+  markSessionDirty();
+  const fee = formatUsd(ask.cents);
+  if (offer?.status === "accepted") await tell(s, `The shopper agreed to ${fee} for ${ask.item}. ${WAIT_FOR_PAYMENT}`);
+  else if (offer?.status === "funded" || offer?.status === "released") await tell(s, `The shopper agreed to ${fee} for ${ask.item}.`);
+  else await tell(s, `${fee} for ${ask.item} wasn’t agreed, so you’re not bringing it. I’ll text you if someone else needs something.`);
+}
+
+/** True if the text asked for a different fee, and has been answered. */
+async function onFeeAsk(
+  s: Session,
+  text: string,
+  offer: { id: string; item: string; travelerFeeCents: number; totalCents: number },
+  tell: typeof say,
+): Promise<boolean> {
+  const asked = parseFeeAsk(text, offer.travelerFeeCents);
+  if (asked.kind === "none") return false;
+  const now = formatUsd(offer.travelerFeeCents);
+  if (asked.kind === "unclear") {
+    await tell(s, `What fee would you need, in US dollars? For example, $35. Or reply yes to take ${now}, or no.`);
+    return true;
+  }
+  if (asked.cents < offer.travelerFeeCents) {
+    await tell(s, `The shopper is already offering ${now}. Reply yes to take it, no to pass, or name a higher fee.`);
+    return true;
+  }
+  const saved = await moveOffer(offer.id, "offered", {
+    status: "countered",
+    travelerFeeCents: asked.cents,
+    totalCents: offer.totalCents - offer.travelerFeeCents + asked.cents, // the shopper’s side adds MNBR’s fee
+    notifiedShopper: false,
+  });
+  if (!saved) {
+    await tell(s, `That request is no longer open.`);
+    return true;
+  }
+  s.feeAsk = { offerId: offer.id, item: offer.item, cents: asked.cents, at: Date.now() };
+  rememberItem(stayOf(s), offer.item);
+  rememberOffer(stayOf(s), offer.id);
+  rememberWait(stayOf(s));
+  markSessionDirty();
+  await rememberTravelerChat(s).catch((e: any) => console.warn(`[traveler-agent] remember chat: ${e?.message ?? e}`));
+  await tell(s, `OK, I’ll ask the shopper if ${formatUsd(asked.cents)} works. Don’t buy it yet. I’ll text you their answer.`);
+  return true;
+}
+
 async function tryHandleMarketplaceOffer(
   s: Session,
   text: string,
@@ -401,7 +465,21 @@ async function tryHandleMarketplaceOffer(
   const confirm = /^(confirm|done|delivered|complete)\b/i.test(text);
   const code = text.match(/\b(\d{6})\b/)?.[1];
 
+  if (carry.status === "countered") {
+    if (no || /^(cancel|stop|never ?mind|forget it)\b/i.test(text)) {
+      if (await moveOffer(carry.id, "countered", { status: "declined", notifiedShopper: false })) {
+        s.feeAsk = undefined;
+        markSessionDirty();
+        await io.say(s, `OK, you’re not bringing ${carry.item}. I’ll tell the shopper.`);
+      } else await tellFeeAnswer(s, io.say); // they answered at the same moment
+      return true;
+    }
+    await io.say(s, `I’m still waiting for the shopper’s answer about ${formatUsd(carry.travelerFeeCents)}. I’ll text you. Reply no if you can’t bring it any more.`);
+    return true;
+  }
+
   if (carry.status === "offered") {
+    if (await onFeeAsk(s, text, carry, io.say)) return true;
     if (yes) {
       const accepted = await acceptOfferIfOpen(carry.id);
       if (!accepted) {

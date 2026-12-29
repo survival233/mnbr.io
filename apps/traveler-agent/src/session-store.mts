@@ -104,6 +104,7 @@ function revive(raw: any): Session | null {
     flightBookingRef: raw.flightBookingRef,
     earnOffers: raw.earnOffers,
     skuGoneAsk: raw.skuGoneAsk,
+    feeAsk: raw.feeAsk,
     calendarDismissed: Boolean(raw.calendarDismissed),
     calendarQueue: Array.isArray(raw.calendarQueue) ? raw.calendarQueue.map(String) : [],
     calendarSynced: Boolean(raw.calendarSynced),

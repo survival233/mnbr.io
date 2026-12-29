@@ -98,7 +98,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
   }
 
   let n = 0;
-  async function agreed() {
+  async function agreed(reply = "yes") {
     const id = `${process.pid}${Math.floor(performance.now())}${++n}`;
     const S = { phone: `usr_s${id}`, chatId: `cs${id}` };
     const T = { phone: `usr_t${id}`, chatId: `ct${id}` };
@@ -125,7 +125,7 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
       deal: () => h.prisma.textDeal.findUniqueOrThrow({ where: { marketplaceOfferId: offerId } }),
       offer: async () => (await db.getOffer(offerId))!,
     };
-    await me.traveler("yes");
+    await me.traveler(reply);
     return me;
   }
   type Order = Awaited<ReturnType<typeof agreed>>;
@@ -261,6 +261,24 @@ describe.skipIf(!testDatabase || !fork)("an order agreed by text and paid on the
     expect(res.status).toBe(303);
     return was;
   }
+
+  it("a higher fee both agreed on is what the deal page charges and pays", async () => {
+    const o = await agreed("I’d need $8");
+    await hears(o, "shopper", /\$8\.00 fee instead of \$5\.00. Your new total would be \$20\.70/);
+    for (let i = 0; i < 2; i++) await tick();
+    expect(await h.prisma.textDeal.count()).toBe(0); // no way to pay before they agree
+    // The traveler's agent restarts while waiting. The answer still reaches them.
+    const saved = new Map<string, any>();
+    await (await import("../../traveler-agent/src/session-store.mts")).loadSessionsFromStore(saved);
+    expect([...saved.values()].find((x) => x.phone === o.T.phone)?.feeAsk).toMatchObject({ offerId: o.offerId, cents: 800 });
+    await o.shopper("yes");
+    await hears(o, "traveler", /shopper agreed to \$8\.00 for Book/);
+    await hears(o, "shopper", /The total is \$20\.70/);
+    await hears(o, "traveler", /You’ll get \$18\.00 in test USDC for Book/);
+    const buyer = await open(lastLink(o, "shopper"));
+    expect(await buyer.api("")).toMatchObject({ total: "$20.70", mnbrFee: "$2.70" });
+    expect(await o.offer()).toMatchObject({ status: "accepted", travelerFeeCents: 800, totalCents: 2070 });
+  }, 60_000);
 
   it("a link works only for its owner, only for that deal, and only until it is replaced", async () => {
     const [a, b] = [await agreed(), await agreed()];

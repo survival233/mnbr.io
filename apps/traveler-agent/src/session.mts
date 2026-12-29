@@ -65,6 +65,8 @@ export type Session = {
   calendarSynced?: boolean;
   /** Failed handover-code attempts per offer id — for brute-force lockout. */
   handoverAttempts?: Record<string, number>;
+  /** The higher fee they asked for, until they hear the shopper’s answer. */
+  feeAsk?: { offerId: string; item: string; cents: number; at: number };
   /** Bid the traveler was asked to describe a problem with (deliveries.mts). */
   problemAsk?: string;
   updatedAt: number;

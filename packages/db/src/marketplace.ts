@@ -16,6 +16,8 @@ async function getPrisma(): Promise<Prisma> {
 
 export type OfferStatus =
   | "offered"
+  /** The traveler asked for a higher fee (now in travelerFeeCents); the shopper hasn’t answered. */
+  | "countered"
   | "accepted"
   | "declined"
   | "cancelled"
@@ -478,8 +480,10 @@ export async function getOpenOfferForTraveler(travelerId: string): Promise<Store
   return open.find((o) => o.travelerId === travelerId) ?? null;
 }
 
+const IN_FLIGHT = ["offered", "countered", "accepted", "funded"];
+
 function isInFlight(status: string): boolean {
-  return status === "offered" || status === "accepted" || status === "funded";
+  return IN_FLIGHT.includes(status);
 }
 
 /** Newest in-flight offer (offered/accepted/funded) — used for handover, not inbound listing. */
@@ -492,7 +496,7 @@ export async function latestActiveOffer(): Promise<StoredOffer | null> {
   await ensurePg();
   const prisma = await getPrisma();
   const rows = await prisma.marketplaceOffer.findMany({
-    where: { status: { in: ["offered", "accepted", "funded"] } },
+    where: { status: { in: IN_FLIGHT } },
     orderBy: { createdAt: "desc" },
     take: 10,
   });
@@ -510,7 +514,7 @@ export async function getActiveOfferForTraveler(travelerId: string): Promise<Sto
   await ensurePg();
   const prisma = await getPrisma();
   const rows = await prisma.marketplaceOffer.findMany({
-    where: { travelerId, status: { in: ["offered", "accepted", "funded"] } },
+    where: { travelerId, status: { in: IN_FLIGHT } },
     orderBy: { createdAt: "desc" },
     take: 10,
   });
@@ -537,6 +541,26 @@ export async function acceptOfferIfOpen(id: string): Promise<StoredOffer | null>
   return getOffer(id);
 }
 
+/** Change an offer only if it is still where the caller thinks it is. Null: someone else moved it first. */
+export async function moveOffer(
+  id: string,
+  from: OfferStatus,
+  patch: { status: OfferStatus } & Partial<Pick<StoredOffer, "travelerFeeCents" | "totalCents" | "notifiedShopper">>,
+): Promise<StoredOffer | null> {
+  if (!marketplaceConfigured()) {
+    const store = loadFile();
+    const i = store.offers.findIndex((o) => o.id === id);
+    if (i < 0 || store.offers[i]!.status !== from) return null;
+    store.offers[i] = { ...store.offers[i]!, ...patch };
+    saveFile(store);
+    return store.offers[i]!;
+  }
+  await ensurePg();
+  const prisma = await getPrisma();
+  const { count } = await prisma.marketplaceOffer.updateMany({ where: { id, status: from }, data: patch });
+  return count === 0 ? null : getOffer(id);
+}
+
 /** Close leftover offered/accepted rows that never funded (demo leftovers). */
 export async function expireStaleMarketplaceOffers(maxAgeMs = 72 * 3600_000): Promise<number> {
   const cutoff = new Date(Date.now() - maxAgeMs);
@@ -544,7 +568,7 @@ export async function expireStaleMarketplaceOffers(maxAgeMs = 72 * 3600_000): Pr
     const store = loadFile();
     let n = 0;
     for (const o of store.offers) {
-      if ((o.status === "offered" || o.status === "accepted") && o.createdAt < cutoff) {
+      if (["offered", "countered", "accepted"].includes(o.status) && o.createdAt < cutoff) {
         o.status = "declined";
         n += 1;
       }
@@ -555,7 +579,7 @@ export async function expireStaleMarketplaceOffers(maxAgeMs = 72 * 3600_000): Pr
   await ensurePg();
   const prisma = await getPrisma();
   const res = await prisma.marketplaceOffer.updateMany({
-    where: { status: { in: ["offered", "accepted"] }, updatedAt: { lt: cutoff } },
+    where: { status: { in: ["offered", "countered", "accepted"] }, updatedAt: { lt: cutoff } },
     data: { status: "declined" },
   });
   return res.count;

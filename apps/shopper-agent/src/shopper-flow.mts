@@ -80,6 +80,7 @@ import { demoLocalChain, fundLocalEscrow, settleLocalEscrow } from "@manebra/set
 import {
   writeOffer,
   updateOffer,
+  moveOffer,
   getOffer,
   listUpcomingTrips,
   getConnectedCard,
@@ -860,7 +861,8 @@ const escrowPay = () => usdcPayEnabled() || pagePayEnabled();
 /** Waiting for that payment. */
 const escrowOrder = (s: Session) => s.usdcOrder ?? (pagePayEnabled() ? s.pageOrder : undefined);
 
-function persistRecapTotal(s: Session): {
+/** What the order costs if the traveler earns this much. */
+function recapAt(s: Session, earningsCents: number): {
   title: string;
   merchant: string;
   itemCents: number;
@@ -878,16 +880,12 @@ function persistRecapTotal(s: Session): {
   const itemCents = item.priceCents * qty;
   const tax = lineTaxCents(item, qty);
   const taxEstimated = !item.includesTax && (item.taxCents == null || item.taxCents < 0);
-  const earningsCents = s.maxFeeCents ?? 0;
   const title = orderLine(item.productTitle.slice(0, 80), qty);
   // Where the traveler starts isn’t known yet, so this never assumes there’s no border.
   const customs = customsFor({ item: title, to: s.deliveryCity });
   // The escrow also takes the platform's commission, so the quote has to include it.
   const serviceFeeCents = escrowPay() ? computeFees(itemCents + tax, earningsCents).commissionCents : 0;
   const totalCents = itemCents + tax + earningsCents + serviceFeeCents;
-  s.totalCents = totalCents;
-  if (!s.cart) s.cart = { listingId: item.listingId, qty };
-  markSessionDirty();
   return {
     title,
     merchant: item.storeName,
@@ -897,10 +895,18 @@ function persistRecapTotal(s: Session): {
     serviceFeeCents,
     totalCents,
     qty,
-    sku: s.cart.listingId,
+    sku: s.cart?.listingId ?? item.listingId,
     taxEstimated,
     customs,
   };
+}
+
+function persistRecapTotal(s: Session): ReturnType<typeof recapAt> {
+  const a = recapAt(s, s.maxFeeCents ?? 0);
+  s.totalCents = a.totalCents;
+  if (!s.cart) s.cart = { listingId: a.sku, qty: a.qty };
+  markSessionDirty();
+  return a;
 }
 
 function shownRecapHash(s: Session): string {
@@ -951,6 +957,7 @@ function parkRecapWait(s: Session): void {
  * (the marketplace offer goes offered -> accepted) — see onTravelerAgreed.
  */
 async function presentQuoteAndWait(s: Session): Promise<void> {
+  forgetFeeAsk(s);
   const { customs } = persistRecapTotal(s);
   if (customs.kind === "declined") {
     const most = customs.personalLimit;
@@ -1669,7 +1676,7 @@ async function closeOffer(id: string | undefined, status: "declined" | "cancelle
   try {
     const o = await getOffer(id);
     if (!o) return;
-    if (o.status === "offered" || o.status === "accepted") {
+    if (o.status === "offered" || o.status === "countered" || o.status === "accepted") {
       await updateOffer(id, { status, notifiedShopper: true });
     }
   } catch (e: any) {
@@ -1706,6 +1713,7 @@ async function lockTraveler(
     s.bidId = undefined;
   }
   s.chosenTravelerId = chosen.id;
+  forgetFeeAsk(s);
   persistRecapTotal(s);
   markSessionDirty();
   if (!opts?.quoteAlreadyShown && !opts?.silent) {
@@ -1764,6 +1772,7 @@ async function parkWaitingOnTraveler(s: Session, opts?: { silent?: boolean }): P
 
 async function advanceAfterTravelerMiss(s: Session, reason: "declined" | "expired"): Promise<void> {
   markTried(s, s.chosenTravelerId);
+  forgetFeeAsk(s);
   await closeOffer(s.bidId, reason);
   s.bidId = undefined;
   s.chosenTravelerId = undefined;
@@ -1774,6 +1783,70 @@ async function advanceAfterTravelerMiss(s: Session, reason: "declined" | "expire
   }
   await parkOpenRequest(s);
   await say(s, shopperNobody(handoverCity(s)));
+}
+
+/** A higher fee was agreed with one traveler only. The next one is offered what the shopper first named. */
+function forgetFeeAsk(s: Session): void {
+  const ask = s.feeAsk;
+  if (!ask) return;
+  if (ask.answered && s.maxFeeCents === ask.cents) s.maxFeeCents = ask.before;
+  s.feeAsk = undefined;
+  markSessionDirty();
+}
+
+function feeQuestion(s: Session, ask: NonNullable<Session["feeAsk"]>): string {
+  return (
+    `A traveler heading to ${handoverCity(s)} can bring it, but asks for a ${formatUsd(ask.cents)} fee instead of ${formatUsd(ask.before)}. ` +
+    `Your new total would be ${formatUsd(recapAt(s, ask.cents).totalCents)}. Is that OK? Reply yes or no.`
+  );
+}
+
+/** The traveler asked for a higher fee: put the new total to the shopper, once. */
+async function askAboutFee(s: Session, offerId: string, cents: number): Promise<void> {
+  if (s.feeAsk?.offerId === offerId) return;
+  if (escrowPay() && recapAt(s, cents).totalCents > orderLimitCents()) {
+    await advanceAfterTravelerMiss(s, "declined"); // more than one order may cost, so there’s nothing to ask
+    return;
+  }
+  s.feeAsk = { offerId, cents, before: s.maxFeeCents ?? 0 };
+  clearPending(s);
+  const question = feeQuestion(s, s.feeAsk);
+  rememberQuestion(stayOf(s), question);
+  persistSessionsNow();
+  await say(s, question);
+}
+
+const FEE_YES = /^(y|yes|yep|yeah|yup|ok|okay|sure|agreed?|deal|that(?:’|')?s (?:ok|okay|fine)|fine|go ahead)(,? please| thanks)?[\s.!]*$/i;
+const FEE_NO = /^(n|no|nope|nah|too much|too expensive)(,? (?:thanks|thank you|too much|too expensive))?[\s.!]*$/i;
+
+/** True if the shopper is being asked about a higher fee and this text has been answered. */
+async function onFeeAnswer(s: Session, text: string): Promise<boolean> {
+  const ask = s.feeAsk;
+  if (!ask || ask.answered || s.bidId !== ask.offerId || s.step !== "await_traveler_decision") return false;
+  if (/^(cancel|stop|never ?mind|forget it|start over|restart|reset)\b/i.test(text)) return false;
+  if (FEE_NO.test(text)) {
+    ask.answered = true;
+    await say(s, `OK, I’ll look for another traveler at ${formatUsd(ask.before)}.`);
+    await advanceAfterTravelerMiss(s, "declined");
+    return true;
+  }
+  if (!FEE_YES.test(text)) {
+    await reply(s, `${feeQuestion(s, ask)} Or say cancel to stop the order.`);
+    return true;
+  }
+  const offer = await moveOffer(ask.offerId, "countered", {
+    status: "accepted", totalCents: recapAt(s, ask.cents).totalCents, notifiedShopper: true,
+  });
+  if (s.feeAsk !== ask || ask.answered) return true; // answered twice at once
+  if (!offer) {
+    await syncWaitingShoppers(); // the traveler dropped out first; this tells them
+    return true;
+  }
+  ask.answered = true;
+  s.maxFeeCents = ask.cents;
+  persistSessionsNow();
+  await onTravelerAgreed(s, offer.travelerName);
+  return true;
 }
 
 async function tryRematchWaiting(s: Session): Promise<void> {
@@ -2225,6 +2298,11 @@ export async function syncWaitingShoppers(): Promise<void> {
       continue;
     }
 
+    if (carry.status === "countered") {
+      await askAboutFee(s, carry.id, carry.travelerFeeCents);
+      continue;
+    }
+
     if (carry.status === "accepted") {
       if (
         !canConfirmHeadingYourWay({
@@ -2244,6 +2322,7 @@ export async function syncWaitingShoppers(): Promise<void> {
     if (carry.status === "declined" || carry.status === "expired") {
       if (carry.notifiedShopper) continue;
       await updateOffer(carry.id, { notifiedShopper: true });
+      if (s.feeAsk && !s.feeAsk.answered) await say(s, `That traveler can’t bring it any more. I’ll look for another one.`);
       await advanceAfterTravelerMiss(s, carry.status === "expired" ? "expired" : "declined");
       continue;
     }
@@ -2460,6 +2539,8 @@ async function handleInboundInner(
     return;
   }
   if (usdcPayEnabled() && !hasImages && (await onPaidOrderText(s, text, say))) return;
+
+  if (!hasImages && (await onFeeAnswer(s, text))) return;
 
   // AgentCard virtual cards — separate brain (MCP tool loop). Never hijack the
   // pay-sheet step, where "card" talk belongs to the funding flow.

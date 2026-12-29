@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDate, parseUsdCents, categoryOf } from "./parse.js";
+import { parseDate, parseUsdCents, parseFeeAsk, categoryOf } from "./parse.js";
 
 describe("parseDate", () => {
   it("handles today / tomorrow relative to now", () => {
@@ -81,4 +81,22 @@ describe("categoryOf", () => {
   it("returns null when nothing matches", () => {
     expect(categoryOf("mystery widget")).toBeNull();
   });
+});
+
+describe("parseFeeAsk, when $20 is offered", () => {
+  it.each([
+    ["I’d need $35", 3500], ["35", 3500], ["$35.", 3500], ["Can you do $35?", 3500], ["35 dollars", 3500], ["40 bucks and it’s a deal", 4000],
+    ["I’ll do it for 40", 4000], ["make it 42.50", 4250], ["ok but I need $35", 3500], ["yes, for $35", 3500], ["no, 35", 3500], ["yes 35", 3500],
+    ["$35 instead of $20", 3500], ["$20 is too low, $35", 3500], ["USD35? 35 usd", 3500], ["$1,200", 120_000], ["$5", 500], ["at least 30 please", 3000],
+  ])("%s", (text, cents) => expect(parseFeeAsk(text, 2000)).toEqual({ kind: "fee", cents }));
+
+  it.each([
+    "I need more", "yes but I need more", "the fee is too low", "$35 or $40", "$35-40", "$35k", "€35", "yes for 35 euros", "35 pounds", "20 is not enough",
+    "yes, but $20 isn’t OK", "$99999999", "$0",
+  ])("asks again: %s", (text) => expect(parseFeeAsk(text, 2000)).toEqual({ kind: "unclear" }));
+
+  it.each([
+    "yes", "Yes please", "ok", "no", "no more", "I don’t want any more requests", "yes, I land on the 5th", "I need 2 days", "yes $20 works", "$20", "20",
+    "I arrive Jan 5 at 14:30", "is it 2 books?", "tell me more about it", "",
+  ])("not a fee: %s", (text) => expect(parseFeeAsk(text, 2000)).toEqual({ kind: "none" }));
 });

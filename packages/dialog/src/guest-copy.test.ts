@@ -198,6 +198,8 @@ describe("traveler ask", () => {
       ].join("\n"),
     );
     expect(lines.join(" ")).not.toMatch(/\b(Ama|Kofi|Nana)\b/);
+    const open = travelerAsk({ city: "Accra", title: "AirPods Pro", merchant: "Apple", itemCents: 4299, earningsCents: 5000, canAskMore: true });
+    expect(open.at(-1)).toMatch(/yes or no, or tell me the fee you’d need in dollars/);
   });
 });
 

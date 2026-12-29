@@ -353,13 +353,15 @@ export function travelerAsk(args: {
   earningsCents: number;
   /** What they should know about customs before answering. */
   customs?: string | null;
+  /** The shopper hasn’t paid yet, so the traveler may still ask for another fee. */
+  canAskMore?: boolean;
 }): string[] {
   return [
     `You’re going to ${args.city}.`,
     `Someone needs ${args.title} (${args.merchant}, ${formatUsd(args.itemCents)}).`,
     `Traveler earnings ${formatUsd(args.earningsCents)}.`,
     ...(args.customs ? [args.customs] : []),
-    `Want it?`,
+    args.canAskMore ? `Want it? Reply yes or no, or tell me the fee you’d need in dollars.` : `Want it?`,
   ];
 }
 

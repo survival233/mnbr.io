@@ -13,6 +13,7 @@ import {
   latestActiveOffer,
   getActiveOfferForTraveler,
   acceptOfferIfOpen,
+  moveOffer,
   expireStaleMarketplaceOffers,
   upsertLiveTrip,
   listLiveTrips,
@@ -262,5 +263,26 @@ describe("trips", () => {
     });
     const upcoming = await listUpcomingTrips();
     expect(upcoming.map((t) => t.travelerId)).toEqual(["future"]);
+  });
+});
+
+describe("a traveler asking for a higher fee", () => {
+  const asking = { status: "countered", travelerFeeCents: 3_500 } as const;
+
+  it("moves an offer only from where the caller thinks it is, and only once", async () => {
+    await writeOffer(anOffer({ id: "m1" }));
+    expect(await moveOffer("m1", "countered", { status: "accepted" })).toBeNull();
+    expect(await moveOffer("m1", "offered", asking)).toMatchObject({ ...asking, item: "Nike Pegasus 41" });
+    expect(await acceptOfferIfOpen("m1")).toBeNull(); // the shopper has to agree first
+    expect(await moveOffer("m1", "countered", { status: "accepted" })).toMatchObject({ status: "accepted", travelerFeeCents: 3_500 });
+    expect(await moveOffer("m1", "countered", { status: "declined" })).toBeNull();
+    expect(await moveOffer("ghost", "offered", asking)).toBeNull();
+  });
+
+  it("counts as in progress but not open, and is closed when forgotten", async () => {
+    await writeOffer(anOffer({ id: "m2", ...asking, createdAt: new Date(Date.now() - 80 * 3600_000) }));
+    expect((await getActiveOfferForTraveler("trav_1"))?.id).toBe("m2");
+    expect(await listOpenOffers()).toEqual([]);
+    expect(await expireStaleMarketplaceOffers()).toBe(1);
   });
 });
