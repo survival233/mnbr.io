@@ -2,7 +2,7 @@ import { computeFees, formatUsd, endOfLocalDay, generateHandoverCode, hidePrivat
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { normalizeCity } from "@manebra/calendar";
 import { customsFor, customsNote, orderLine, type Customs } from "@manebra/compliance";
-import { resolveMetro, sameMetro, hubCity } from "@manebra/geo";
+import { resolveHub, resolveMetro, sameMetro, hubCity } from "@manebra/geo";
 import { searchProducts, hasSerpApiKey, NoShopMarketError, shopMarketForCity, productNameFromUrl, listingsForPicker, resolveListingPick, resolveDirectStoreUrl, directStoreUrlsEnabled, type ProductListing } from "@manebra/catalog";
 
 import { makeLlm, extractOrder } from "@manebra/llm";
@@ -438,6 +438,22 @@ function commitDeliveryCity(s: Session, raw: string): void {
   markSessionDirty();
 }
 
+/** Commit the city they typed, or check it first: a typo or a stray word would match no trip, ever. */
+async function takeDeliveryCity(s: Session, raw: string): Promise<void> {
+  commitDeliveryCity(s, raw);
+  const city = s.deliveryCity!;
+  if (!resolveHub(city)) {
+    s.deliveryCity = undefined;
+    const prompt = `I don’t know a city called ${city}. Reply yes if that’s right, or send the city again.`;
+    parkDestAsk(s, prompt);
+    setOffer(s, "deliveryCity", city, prompt);
+    await say(s, prompt);
+    return;
+  }
+  clearPending(s);
+  await continueAfterListing(s);
+}
+
 function guestTownSafe(raw: string): string {
   return hubCity(raw) ?? resolveMetro(raw)?.city ?? normalizeCity(raw) ?? raw;
 }
@@ -728,6 +744,7 @@ function commitNeedBy(s: Session, raw: string | Date): boolean {
   if (!d || Number.isNaN(d.getTime())) return false;
   s.deadline = endOfLocalDay(d);
   s.extendCandidate = undefined;
+  s.tooLateMs = undefined;
   clearPending(s);
   markSessionDirty();
   return true;
@@ -813,10 +830,11 @@ async function runMatching(s: Session): Promise<string> {
 
   const dateAlts = scored
     .filter(
-      ({ r }) =>
+      ({ t, r }) =>
         !r.eligible &&
         r.reasons.includes("departs_after_item_expiry") &&
-        r.reasons.every((x) => x === "departs_after_item_expiry"),
+        r.reasons.every((x) => x === "departs_after_item_expiry") &&
+        (s.tooLateMs == null || endOfLocalDay(t.trip.departureDate).getTime() < s.tooLateMs),
     )
     .sort((a, b) => a.t.trip.departureDate.getTime() - b.t.trip.departureDate.getTime());
 
@@ -830,11 +848,7 @@ async function runMatching(s: Session): Promise<string> {
     };
     s.step = "await_extend";
     markSessionDirty();
-    return (
-      `Hmm — nobody’s flying before ${deadline.toDateString()}.\n` +
-      `There’s a trip on ${next.t.trip.departureDate.toDateString()} though.\n` +
-      `Want me to stretch your deadline to meet it? Just say yes or no.`
-    );
+    return `Nobody’s going to ${handoverCity(s)} by ${guestDate(deadline)}, but there’s a trip on ${s.extendCandidate.departs}. Does that work for you? Reply yes or no.`;
   }
 
   if (ranked.length === 0) {
@@ -982,6 +996,23 @@ async function presentQuoteAndWait(s: Session): Promise<void> {
   await beginMatching(s);
 }
 
+/** The only trips are after the day they asked for: let them choose. */
+async function askLaterDate(s: Session, question: string): Promise<void> {
+  setOffer(s, "deadline", s.extendCandidate!.departs, question);
+  persistSessionsNow();
+  await reply(s, question, { thinkMs: 1400 });
+}
+
+/** They’d rather not wait that long: keep looking for the day they asked for. */
+async function refuseLaterDate(s: Session): Promise<void> {
+  const day = parseDepartLabel(s.extendCandidate?.departs);
+  if (day) s.tooLateMs = endOfLocalDay(day).getTime();
+  s.extendCandidate = undefined;
+  s.offer = undefined;
+  await parkOpenRequest(s);
+  await say(s, `OK, I’ll keep looking for someone going to ${handoverCity(s)} by ${guestDate(s.deadline!)}.`);
+}
+
 /** Find and offer the order to a traveler (unfunded). Payment follows acceptance. */
 async function beginMatching(s: Session): Promise<void> {
   const matchText = await runMatching(s);
@@ -990,14 +1021,7 @@ async function beginMatching(s: Session): Promise<void> {
     if (altDay && s.deadline && endOfLocalDay(s.deadline).getTime() >= altDay.getTime()) {
       // Already committed this stretch — recap, do not re-ask.
     } else {
-      const proposed = s.extendCandidate?.departs;
-      if (proposed) setOffer(s, "deadline", proposed, matchText);
-      else {
-        s.pending = { slot: "brief", proposed: "yes", kind: "bool", prompt: matchText };
-        rememberQuestion(stayOf(s), matchText);
-      }
-      persistSessionsNow();
-      await reply(s, matchText, { thinkMs: 1400 });
+      await askLaterDate(s, matchText);
       return;
     }
   }
@@ -1853,7 +1877,11 @@ async function onFeeAnswer(s: Session, text: string): Promise<boolean> {
 
 async function tryRematchWaiting(s: Session): Promise<void> {
   if (!s.selected || !s.deliveryCity || !s.deadline) return;
-  await runMatching(s);
+  const laterDate = await runMatching(s);
+  if (s.step === "await_extend") {
+    await askLaterDate(s, laterDate);
+    return;
+  }
   const idx = nextUntriedIndex(s.ranked ?? [], s.triedTravelerIds ?? []);
   if (idx == null) return;
   await lockTraveler(s, idx, { quoteAlreadyShown: true, silent: true });
@@ -2560,6 +2588,10 @@ async function handleInboundInner(
     if (!hasImages && (await onQuantityAnswer(s, text))) return;
     s.step = "await_product";
   }
+  if (s.step === "await_extend" && !hasImages && /^(n|no|nope|nah|too late)(,? (?:thanks|thank you|too late))?[\s.!]*$/i.test(text.trim())) {
+    await refuseLaterDate(s);
+    return;
+  }
   const naming = !hasImages && ["idle", "await_product", "await_product_confirm", "done"].includes(s.step);
   const counted = naming ? parseCountedItem(text) : null;
   if (counted) {
@@ -2723,9 +2755,7 @@ async function handleInboundInner(
       return;
     }
     if (turn.slot === "delivery_city" && typeof turn.value === "string") {
-      commitDeliveryCity(s, turn.value);
-      clearPending(s);
-      await continueAfterListing(s);
+      await takeDeliveryCity(s, turn.value);
       return;
     }
     if (turn.slot === "product" && typeof turn.value === "string") {
@@ -2918,16 +2948,14 @@ async function handleInboundInner(
       if (intent.kind === "no") {
         const rest = text.replace(/^(n|no|nope|nah)[,.\s]*/i, "").trim();
         if (rest) {
-          commitDeliveryCity(s, rest);
-          await continueAfterListing(s);
+          await takeDeliveryCity(s, rest);
           return;
         }
         parkDestAsk(s);
         await reply(s, DEST_ASK);
         return;
       }
-      commitDeliveryCity(s, text);
-      await continueAfterListing(s);
+      await takeDeliveryCity(s, text);
       return;
     }
     case "await_deadline": {
@@ -3007,9 +3035,8 @@ async function handleInboundInner(
           Boolean(s.extendCandidate?.name) &&
           text.toLowerCase().includes((s.extendCandidate!.name.split(/\s+/)[0] ?? "").toLowerCase());
         if (!named) {
-          s.step = "done";
-          markSessionDirty();
-          await reply(s, `Got it — I’ll leave it. Ping me with hi whenever you want to try again.`);
+          if (intent.kind === "no") await refuseLaterDate(s);
+          else await reply(s, reaskPrompt(s));
           return;
         }
       }
