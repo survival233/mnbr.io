@@ -183,17 +183,23 @@ export function significantQueryTokens(query: string): string[] {
   return out;
 }
 
+/** Drop a plain plural "s". Leaves "glass", "plus", "bus" and "15s" alone. */
+function singular(word: string): string {
+  return /^[a-z]{3,}[^su\W\d]s$/.test(word) ? word.slice(0, -1) : word;
+}
+
 /**
  * True when `title` contains every significant token in `query`. Subset match on
  * whole tokens (so "15" never matches "150" and "18" never matches "15"); extra
  * tokens in the title are fine, so family variants still qualify. An empty query
  * (nothing distinctive) matches everything, to stay lenient on vague searches.
+ * "notebook" and "notebooks" count as the same word.
  */
 export function titleMatchesQuery(query: string, title: string): boolean {
   const wanted = significantQueryTokens(query);
   if (!wanted.length) return true;
-  const have = tokenSet(title);
-  return wanted.every((t) => have.has(t));
+  const have = new Set([...tokenSet(title)].map(singular));
+  return wanted.every((t) => have.has(singular(t)));
 }
 
 export function normalizedProductName(title: string): string {

@@ -1,6 +1,7 @@
 import type { ProductListing, ProductSearchResult } from "./types.js";
 import { hasSerpApiKey } from "./serp-shopping.js";
 import { searchAllSources } from "./sources.js";
+import { searchStore, storesToAsk } from "./store-search.js";
 import { cacheListings, getCachedListing } from "./cache.js";
 import { supportedShoppingCities, matchVerifiedStore } from "./verified-stores.js";
 import { shopMarketForCity, nationalShopMarket, NoShopMarketError } from "./markets.js";
@@ -23,6 +24,9 @@ export {
 } from "./quality.js";
 export type { SearchQueryKind, FilterDropReason, FilterDrop } from "./quality.js";
 
+/** Fewer than this is no choice for the shopper, so we ask the stores themselves. */
+const MIN_CHOICES = 2;
+
 /** Empty = national catalog. Never invent New York. */
 export function catalogSearchCity(shoppingCity?: string | null): string {
   return shoppingCity?.trim() ?? "";
@@ -32,7 +36,7 @@ export function catalogSearchCity(shoppingCity?: string | null): string {
  * Live product search across verified stores (Apple, Best Buy, Walmart, Target, Amazon).
  * Uses Google Shopping via SerpAPI — not each store's API, and not dummy data.
  * Catalog is national approved merchants; shoppingCity is optional and never defaults to a city.
- * Classify → existing HTTP (unchanged) → normalize → filter.
+ * Classify → Google Shopping → normalize → filter; if that leaves too few, ask the stores directly.
  */
 export async function searchProducts(args: {
   query: string;
@@ -46,18 +50,36 @@ export async function searchProducts(args: {
   }
   const queryKind = classifySearchQuery(query);
 
-  const listings = listingsForMerchant(
-    await searchAllSources({
-      query,
-      shoppingCity: shoppingCity || undefined,
-    }),
-    args.merchant,
-  );
-  const { listings: filtered } = filterCatalogListings(
-    listings.map(normalizeListing),
-    query,
-    queryKind,
-  );
+  const keep = (rows: ProductListing[]) =>
+    filterCatalogListings(rows.map(normalizeListing), query, queryKind).listings;
+
+  let rows: ProductListing[] = [];
+  let failure: unknown;
+  try {
+    rows = listingsForMerchant(
+      await searchAllSources({ query, shoppingCity: shoppingCity || undefined }),
+      args.merchant,
+    );
+  } catch (e) {
+    // Without a key or a market, asking the stores would fail the same way.
+    if (e instanceof NoShopMarketError || !hasSerpApiKey()) throw e;
+    failure = e;
+  }
+  let filtered = keep(rows);
+  if (filtered.length < MIN_CHOICES) {
+    const before = filtered.length;
+    const stores = storesToAsk(matchVerifiedStore(args.merchant ?? "")?.slug);
+    const answers = await Promise.allSettled(
+      stores.map((slug) => searchStore(slug, { query, shoppingCity: shoppingCity || undefined })),
+    );
+    answers.forEach((a, i) => {
+      if (a.status === "fulfilled") rows = [...rows, ...a.value];
+      else console.warn(`[catalog] ${stores[i]} search failed: ${a.reason?.message ?? a.reason}`);
+    });
+    if (failure && answers.every((a) => a.status === "rejected")) throw failure;
+    filtered = keep(rows);
+    console.log(`[catalog] few matches (${before}); asked ${stores.join(", ")}: now ${filtered.length}`);
+  }
   cacheListings(flattenCatalogListings(filtered));
 
   return {

@@ -12,7 +12,7 @@ export function hasSerpApiKey(): boolean {
   return Boolean(process.env.SERPAPI_API_KEY?.trim());
 }
 
-function parsePriceToCents(price: string | number | undefined): number | null {
+export function parsePriceToCents(price: string | number | undefined): number | null {
   if (price == null) return null;
   if (typeof price === "number" && Number.isFinite(price) && price > 0) {
     return Math.round(price * 100);
@@ -24,7 +24,7 @@ function parsePriceToCents(price: string | number | undefined): number | null {
   return Math.round(dollars * 100);
 }
 
-function inferCategory(query: string, title: string): ProductListing["category"] {
+export function inferCategory(query: string, title: string): ProductListing["category"] {
   const t = `${query} ${title}`.toLowerCase();
   if (/iphone|ipad|macbook|airpods|laptop|phone|tv|headphone|camera|console|xbox|playstation/.test(t)) {
     return "electronics";
@@ -34,6 +34,11 @@ function inferCategory(query: string, title: string): ProductListing["category"]
   if (/book|kindle|dvd|blu-ray|media/.test(t)) return "books_media";
   if (/food|snack|grocery|coffee/.test(t)) return "food_sealed_nonperishable";
   return "electronics";
+}
+
+/** SerpAPI reports "nothing matched" as an error. That is an empty list, not a failure. */
+export function isNoResultsError(error: string): boolean {
+  return /hasn't returned any results|has not found|no results/i.test(error);
 }
 
 function parseTaxCents(extensions: string[]): number | undefined {
@@ -107,7 +112,7 @@ export async function searchGoogleShoppingLive(args: {
     error?: string;
     shopping_results?: SerpShoppingItem[];
   };
-  if (data.error) throw new Error(`SerpAPI: ${data.error}`);
+  if (data.error && !isNoResultsError(data.error)) throw new Error(`SerpAPI: ${data.error}`);
 
   const verified: ProductListing[] = [];
   const seenIds = new Set<string>();
