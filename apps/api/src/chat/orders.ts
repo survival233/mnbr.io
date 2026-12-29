@@ -31,7 +31,7 @@ export interface ChatOrderInput {
   deliveryCity: string;
   departureDate: Date;
   deliverBy: Date;
-  /** Everything the traveler pays out: item, tax and import duty. */
+  /** Everything the traveler pays out: item and tax. */
   itemCostCents: number;
   travelerFeeCents: number;
   /** What the shopper was quoted. The order must cost exactly this. */

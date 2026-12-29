@@ -1,12 +1,9 @@
 import type { CustomsPolicy } from "../src/customs";
-import { ghana } from "./ghana";
 
 export { everywhere } from "./everywhere";
 
-/** Countries with their own rules, by the country the item is going to. */
-export const countries: Readonly<Record<string, Partial<CustomsPolicy>>> = {
-  GH: ghana,
-};
+/** Countries with their own rules, by the country the item is going to. None yet: see README.md. */
+export const countries: Readonly<Record<string, Partial<CustomsPolicy>>> = {};
 
 /** Goods move between these countries without customs. */
 export const customsUnions: readonly (readonly string[])[] = [

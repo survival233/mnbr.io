@@ -31,7 +31,7 @@ function recap(identity: string) {
     selected: { listingId: "test:1", productTitle: "Book", storeName: "Test", priceCents: 1000, taxCents: 0, includesTax: true },
     cart: { listingId: "test:1", qty: 1 },
     // Item 1000 + tax 0 + reward 500. A personal amount, so no customs charge.
-    recapHash: recapHash({ sku: "test:1", qty: 1, itemCents: 1000, taxCents: 0, earningsCents: 500, dutyCents: 0, totalCents: 1500, handoverCity: "Accra" }),
+    recapHash: recapHash({ sku: "test:1", qty: 1, itemCents: 1000, taxCents: 0, earningsCents: 500, totalCents: 1500, handoverCity: "Accra" }),
     pending: { slot: "pay", kind: "bool", proposed: null, prompt: "Send the pay sheet?" },
   });
   return s;

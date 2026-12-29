@@ -373,8 +373,8 @@ async function afterTripCommitted(s: Session, deps: { reply: ReplyFn; say: SayFn
 }
 
 /** What this traveler should know about customs before saying yes. */
-export function travelerCustoms(s: Session, offer: { item: string; itemCostCents?: number }, to: string): string | null {
-  return customsNote(customsFor({ item: offer.item, itemCents: offer.itemCostCents ?? 0, from: s.trip?.origin, to }), "traveler");
+export function travelerCustoms(s: Session, offer: { item: string }, to: string): string | null {
+  return customsNote(customsFor({ item: offer.item, from: s.trip?.origin, to }), "traveler");
 }
 
 async function maybePingFundedAsk(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<void> {

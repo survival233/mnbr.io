@@ -254,6 +254,9 @@ function render() {
     el("dl", {},
       ...row("Item price", v.itemPrice), ...row("Traveler's fee", v.travelerFee), ...row("MNBR fee", v.mnbrFee), ...row("Shopper pays", v.total, "total"),
       ...(v.role === "traveler" ? row("You receive", v.travelerReceives) : [])),
+    el("p", {}, v.role === "traveler"
+      ? "Customs isn't included. You're responsible for any charge at the border, so check the rules before you agree."
+      : "Customs isn't included. Your traveler is responsible for any charge at the border."),
     el("dl", {}, ...row("Trip", `${v.from} to ${v.to}`), ...row("Leaves", v.departs), ...row("Deliver by", v.deliverBy)),
     v.link && el("p", {}, el("a", { href: v.link, target: "_blank", rel: "noopener noreferrer" }, "See the product")),
     v.wallet && el("p", {}, "Your wallet: ", el("code", {}, v.wallet)),

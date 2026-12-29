@@ -11,6 +11,4 @@ export const everywhere: CustomsPolicy = {
     food_sealed_nonperishable: 6,
     other: 3,
   },
-  /** Customs charges on larger amounts, in percent of the price. None: they are declined. */
-  commercialRates: null,
 };

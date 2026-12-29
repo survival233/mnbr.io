@@ -26,7 +26,7 @@ export interface ChatOrder {
   travelerId: string;
   travelerName: string;
   totalCents: number;
-  /** What the traveler is paid: the item, tax and duty they covered, plus their fee. */
+  /** What the traveler is paid: the item and tax they covered, plus their fee. */
   payoutCents: number;
   stage: OrderStage;
   /** Changes each party should hear about: decided disputes, then the current stage. */
