@@ -9,6 +9,7 @@ import {
   placeMetro,
   hubIata,
   metroAirports,
+  countryCities,
   resolveAirportInMetro,
 } from "./resolve";
 
@@ -114,5 +115,24 @@ describe("resolveAirportInMetro", () => {
     expect(resolveAirportInMetro("somewhere else", nyc)).toBeNull();
     expect(resolveAirportInMetro("", nyc)).toBeNull();
     expect(resolveAirportInMetro("jfk", [])).toBeNull();
+  });
+});
+
+describe("short names and countries", () => {
+  it("reads a short name only when it is the whole place", () => {
+    expect(placeMetro("NY")?.id).toBe("new_york");
+    expect(hubIata("DC")).toBe("IAD");
+    expect(hubCity("LA")).toBe("Los Angeles");
+    expect(hubCity("La Paz")).toBeNull();
+  });
+
+  it("knows a country's gateway, and lists its cities when it has several", () => {
+    expect(countryCities("Ghana")).toEqual({ country: "Ghana", cities: ["Accra", "Kumasi", "Tamale"], gateway: "Accra" });
+    expect(countryCities("Nigeria")).toEqual({ country: "Nigeria", cities: ["Lagos", "Abuja"] });
+    expect(countryCities("Canada")?.gateway).toBeUndefined();
+    expect(countryCities("the UK")?.cities).toEqual(["London", "Manchester"]);
+    expect(countryCities("USA")?.country).toBe("United States");
+    expect(countryCities("Accra")).toBeNull();
+    expect(hubCity("Ghana")).toBeNull();
   });
 });

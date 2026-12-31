@@ -11,6 +11,7 @@ export {
   originMetro,
   hubIata,
   metroAirports,
+  countryCities,
   resolveAirportInMetro,
 } from "./resolve";
 export type { Metro } from "./resolve";

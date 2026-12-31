@@ -13,7 +13,7 @@ import {
 } from "@manebra/flights";
 import { normalizeCity } from "@manebra/calendar";
 import { customsFor, customsNote } from "@manebra/compliance";
-import { hubCity, sameMetro, metroAirports, resolveAirportInMetro } from "@manebra/geo";
+import { countryCities, hubCity, sameMetro, metroAirports, resolveAirportInMetro } from "@manebra/geo";
 import { upsertLiveTrip, listFundedOffers, getTravelerCard } from "@manebra/db";
 import { interpretReply, llmUnderstandingEnabled } from "@manebra/llm";
 import { fetchGoogleCalendarEvents } from "@manebra/calendar";
@@ -56,6 +56,7 @@ import {
   wantsPhoneCalendar,
   dismissesCalendarSetup,
   choosesWhereHeaded,
+  isDestinationShaped,
   type DialogPendingSlot,
 } from "@manebra/dialog";
 import { acceptEarnOffer, type EarnOffer } from "./traveler-bridge.mts";
@@ -67,6 +68,7 @@ import {
   tripSnapshot,
   mirrorTripToLegacy,
   extractSlots,
+  setTripPlace,
 } from "./trip-state.mts";
 import {
   accessTokenFor,
@@ -445,6 +447,10 @@ export async function handleTravelInbound(
     return handleFlightOrigin(s, t, deps);
   }
 
+  if (s.step === "await_trip_city") {
+    return handleTripCity(s, t, deps);
+  }
+
   if (s.step === "await_flight_airport") {
     return handleFlightAirport(s, t, deps);
   }
@@ -501,8 +507,8 @@ async function handleCollectAndSearch(
   }
 
   if (acceptsOffer(text) && s.offer && s.offer.field !== "flight") {
-    if (s.offer.field === "origin") trip.origin = s.offer.value;
-    else if (s.offer.field === "destination") trip.destination = s.offer.value;
+    if (s.offer.field === "origin") setTripPlace(trip, "origin", s.offer.value);
+    else if (s.offer.field === "destination") setTripPlace(trip, "destination", s.offer.value);
     else if (s.offer.field === "departure_date") trip.departure_date = s.offer.value;
     if (!trip.confirmed.includes(s.offer.field)) trip.confirmed.push(s.offer.field);
     s.offer = undefined;
@@ -573,6 +579,83 @@ function legDisplay(trip: ReturnType<typeof ensureTrip>, field: "origin" | "dest
   const city = field === "origin" ? trip.origin : trip.destination;
   const iata = field === "origin" ? trip.originIata : trip.destinationIata;
   return iata && city ? `${city} (${iata})` : (city ?? iata ?? "");
+}
+
+/**
+ * Flight search needs an airport. A country ("Ghana") or a city we have no
+ * airport for can't be searched, so ask instead of sending it and failing.
+ */
+async function maybeAskCity(
+  s: Session,
+  field: "origin" | "destination",
+  deps: { reply: ReplyFn; say: SayFn },
+): Promise<boolean> {
+  const trip = ensureTrip(s);
+  const place = trip[field];
+  const pinned = field === "origin" ? trip.originIata : trip.destinationIata;
+  if (!place || pinned || metroAirports(place).length) return false;
+
+  const country = countryCities(place);
+  if (country?.gateway) {
+    setTripPlace(trip, field, country.gateway);
+    persistTrip(s);
+    await deps.reply(s, `I’ll use ${country.gateway}, the main international airport for ${country.country}.`);
+    return false;
+  }
+  s.pendingPlace = { field, place, options: country?.cities ?? [] };
+  s.step = "await_trip_city";
+  persistTrip(s);
+  await deps.say(s, cityQuestion(s.pendingPlace));
+  return true;
+}
+
+function cityQuestion(p: NonNullable<Session["pendingPlace"]>): string {
+  if (!p.options.length) {
+    return `I don’t know the airport for ${p.place}. What’s its 3-letter airport code? For example, ACC is Accra. Or say “skip”.`;
+  }
+  const verb = p.field === "origin" ? "flying from" : "flying to";
+  const list = p.options.map((c, i) => `${i + 1}. ${c}`).join("\n");
+  return `Which city in ${p.place} are you ${verb}?\n${list}\n\nReply with a number, or type another city.`;
+}
+
+const NOT_A_PLACE = /^(yes|yep|yup|ok|okay|sure|idk|why|how|who|what|hey|hi|hello|help|thanks?|any|all|not sure)\b|\?/i;
+
+/** The answer to cityQuestion: a number, a city, or an airport code. */
+async function handleTripCity(s: Session, text: string, deps: { reply: ReplyFn; say: SayFn }): Promise<boolean> {
+  const pending = s.pendingPlace;
+  const trip = ensureTrip(s);
+  const t = text.trim().replace(/[.!,]+$/, "");
+  if (!pending) return handleCollectAndSearch(s, text, deps);
+  if (/^(n|no|nope|nah|skip|not now)$/i.test(t)) {
+    s.pendingPlace = undefined;
+    s.step = "await_travel_intent";
+    persistTrip(s);
+    return continueToShopOptIn(s, deps);
+  }
+  // A whole new plan ("I'm going to Lagos on Jan 9") replaces the question.
+  if (isDestinationShaped(t) || parseDepartDate(t)) {
+    s.pendingPlace = undefined;
+    return handleCollectAndSearch(s, text, deps);
+  }
+
+  const number = /^#?(\d{1,2})$/.exec(t);
+  const said = t.replace(/^(from|to|in|it'?s)\s+/i, "");
+  const city = number ? pending.options[Number(number[1]) - 1] : metroAirports(said).length ? hubCity(said) : null;
+  if (city) {
+    setTripPlace(trip, pending.field, city);
+  } else if (!number && !NOT_A_PLACE.test(said) && /^[a-z]{3}$/i.test(said) && !pending.options.length) {
+    if (pending.field === "origin") trip.originIata = said.toUpperCase();
+    else trip.destinationIata = said.toUpperCase();
+  } else if (!number && !NOT_A_PLACE.test(said) && pending.options.length && /^[\p{L}][\p{L}\s'.-]{2,30}$/u.test(said) && !countryCities(said)) {
+    setTripPlace(trip, pending.field, said); // a city we don't list: its airport code is asked next
+  } else {
+    await deps.reply(s, cityQuestion(pending));
+    return true;
+  }
+  s.pendingPlace = undefined;
+  s.step = "await_travel_intent";
+  persistTrip(s);
+  return readyToPresentFlights(s, deps);
 }
 
 /**
@@ -678,6 +761,9 @@ async function handleFlightAirport(
  * airport pick all funnel through the same gate.
  */
 async function readyToPresentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<boolean> {
+  // Destination first: it also decides which shoppers' requests they can take.
+  if (await maybeAskCity(s, "destination", deps)) return true;
+  if (await maybeAskCity(s, "origin", deps)) return true;
   if ((await maybeAskAirport(s, "origin", deps)) === "asked") return true;
   if ((await maybeAskAirport(s, "destination", deps)) === "asked") return true;
   if (await presentFlights(s, deps)) return true;
@@ -701,6 +787,7 @@ async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }):
   // looks dead while we wait.
   await deps.reply(s, `Checking flights ${originShow}→${destShow}…`);
   let options: FlightOption[] = [];
+  let failed = false;
   try {
     options = await searchFlights({
       origin: originTerm,
@@ -709,14 +796,16 @@ async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }):
       limit: 3,
     });
   } catch (e: any) {
+    failed = true;
     console.warn(`[traveler-agent] flight search failed: ${e?.message ?? e}`);
   }
   if (!options.length) {
-    // No schedules (e.g. a date too far out) or a timeout: say so and let the
-    // caller move on to the opt-in rather than stalling.
+    // Say which one it was, then let the caller move on to the opt-in.
     await deps.reply(
       s,
-      `I couldn’t find flights for ${originShow}→${destShow} on ${trip.departure_date} — that date may be too far out. I’ve saved your trip; try a date within ~11 months for live prices.`,
+      failed
+        ? `I couldn’t check flight prices just now. That’s a problem on my side, not your date. Your trip is saved. Text “book a flight” to try again.`
+        : `I found no flights for ${originShow}→${destShow} on ${trip.departure_date}. Your trip is saved. Text another date and I’ll look again.`,
     );
     return false;
   }
@@ -735,6 +824,7 @@ async function presentFlights(s: Session, deps: { reply: ReplyFn; say: SayFn }):
 async function continueToShopOptIn(s: Session, deps: { reply: ReplyFn; say: SayFn }): Promise<boolean> {
   const trip = ensureTrip(s);
   if (trip.optedIn === undefined) return askShopOptIn(s, deps);
+  await publishLiveTrip(s, trip.optedIn); // they may have changed the trip since they agreed
   await afterTripCommitted(s, deps);
   return true;
 }
@@ -761,9 +851,9 @@ async function llmFillTripField(s: Session, trip: ReturnType<typeof ensureTrip>,
     if (!iso) return false;
     trip.departure_date = iso;
   } else if (q.field === "destination") {
-    trip.destination = res.value;
+    setTripPlace(trip, "destination", res.value);
   } else if (q.field === "origin") {
-    trip.origin = res.value;
+    setTripPlace(trip, "origin", res.value);
   } else {
     return false;
   }
@@ -827,6 +917,10 @@ async function handleShopOptIn(
 ): Promise<boolean> {
   const trip = ensureTrip(s);
   const answer = yesNo(text);
+  // We just invited another date or another try, so take it here.
+  if (answer == null && trip.source !== "calendar" && (parseDepartDate(text) || isDestinationShaped(text) || asksToBookFlight(text))) {
+    return handleCollectAndSearch(s, text, deps);
+  }
   if (answer == null) {
     parkAsk(s, "shop_opt_in", TRAVELER_OPT_IN_ASK, null, "bool");
     await deps.reply(s, TRAVELER_OPT_IN_ASK);

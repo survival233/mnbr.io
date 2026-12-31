@@ -12,6 +12,7 @@ export type Step =
   | "await_traveler_card"
   | "await_flight_origin"
   | "await_flight_airport"
+  | "await_trip_city"
   | "await_flight_pick"
   | "await_book_confirm"
   | "trip_confirmed"
@@ -46,6 +47,8 @@ export type Session = {
     city: string;
     options: Array<{ iata: string; name: string; city: string }>;
   };
+  /** A trip place we can't search yet: a country, or a city whose airport we don't know. */
+  pendingPlace?: { field: "origin" | "destination"; place: string; options: string[] };
   flightBookingRef?: string;
   earnOffers?: EarnOffer[];
   /** Last slot the agent offered (e.g. suggested date or first flight). */
