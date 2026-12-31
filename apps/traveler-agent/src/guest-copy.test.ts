@@ -37,9 +37,9 @@ describe("traveler hi + opt-in + wallet", () => {
     expect(TRAVELER_HI).not.toMatch(/Where are you (headed|travelling|traveling)/i);
   });
 
-  it("asks Shop & Deliver opt-in explicitly and only after a funded match is possible", () => {
+  it("asks Shop & Deliver opt-in explicitly, and says they buy only once the shopper paid", () => {
     expect(TRAVELER_OPT_IN_ASK).toMatch(/Shop & Deliver/);
-    expect(TRAVELER_OPT_IN_ASK).toMatch(/funded/i);
+    expect(TRAVELER_OPT_IN_ASK).toMatch(/only buy it once they’ve paid/);
     expect(TRAVELER_OPT_IN_ASK).toMatch(/Yes or no/i);
   });
 

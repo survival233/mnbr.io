@@ -128,12 +128,14 @@ describe("listOpenOffers / listFundedOffers", () => {
     expect(funded.map((o) => o.id)).toEqual(["b"]);
   });
 
-  it("filters out stale demo items (AirPods / sealed electronics parcel)", async () => {
-    await writeOffer(anOffer({ id: "real", item: "Nike Pegasus 41" }));
-    await writeOffer(anOffer({ id: "pods", item: "AirPods Pro 2" }));
-    await writeOffer(anOffer({ id: "parcel", item: "Sealed electronics parcel" }));
-    const open = await listOpenOffers();
-    expect(open.map((o) => o.id)).toEqual(["real"]);
+  it("hides the old demo's items, but never a real order for the same thing", async () => {
+    const demo = new Date("2026-12-01T00:00:00Z");
+    await writeOffer(anOffer({ id: "demo_pods", item: "AirPods Pro 2", createdAt: demo }));
+    await writeOffer(anOffer({ id: "demo_parcel", item: "Sealed electronics parcel", createdAt: demo }));
+    await writeOffer(anOffer({ id: "real", item: "Apple AirPods Pro 3", travelerId: "trav_A", createdAt: new Date("2026-12-31T21:12:00Z") }));
+    expect((await listOpenOffers()).map((o) => o.id)).toEqual(["real"]);
+    expect((await getOpenOfferForTraveler("trav_A"))?.id).toBe("real");
+    expect((await getActiveOfferForTraveler("trav_A"))?.id).toBe("real");
   });
 
   it("latestOpenOffer and getOpenOfferForTraveler read from the open list", async () => {

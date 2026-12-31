@@ -1283,6 +1283,20 @@ async function applyNewQuery(s: Session, query: string): Promise<void> {
 
 }
 
+/**
+ * A different item is a new request. The traveler considering the last one must not be able to
+ * accept it any more, and travelers who passed on that one haven't been asked about this one.
+ */
+async function startFreshRequest(s: Session): Promise<void> {
+  await abandonOpenRequest(s);
+  forgetFeeAsk(s);
+  s.bidId = undefined;
+  s.chosenTravelerId = undefined;
+  s.triedTravelerIds = undefined;
+  s.ranked = undefined;
+  s.tooLateMs = undefined;
+}
+
 async function selectListing(s: Session, idx: number, text = ""): Promise<void> {
   const list = s.listings ?? [];
   if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
@@ -1292,6 +1306,7 @@ async function selectListing(s: Session, idx: number, text = ""): Promise<void> 
   }
   const parent = list[idx]!;
   const picked = resolveListingPick(parent, text);
+  await startFreshRequest(s);
   s.selected = { ...picked };
   // Resolve the exact approved-store product URL now: this selected link is what
   // the traveler agent receives and buys from at consensus, so it must be the
@@ -1303,7 +1318,7 @@ async function selectListing(s: Session, idx: number, text = ""): Promise<void> 
     }
   }
   s.cart = { listingId: s.selected.listingId, qty: s.cart?.qty ?? askedQuantity(s) };
-  s.category ??= categoryOf(s.selected.productTitle) ?? undefined;
+  s.category = categoryOf(s.selected.productTitle) ?? s.category;
   s.recapHash = undefined;
   clearPending(s);
   markSessionDirty();

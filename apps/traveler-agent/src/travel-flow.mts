@@ -32,6 +32,7 @@ import {
   travelerMarketplaceLine,
   TRAVELER_OPT_IN_ASK,
   TRAVELER_TRIP_SAVED,
+  travelerWatching,
   TRAVELER_OPTED_OUT,
   TRAVELER_WALLET_ADD,
   TRAVELER_CARD_ON_FILE,
@@ -410,7 +411,7 @@ async function maybePingFundedAsk(s: Session, deps: { reply: ReplyFn; say: SayFn
       return;
     }
   }
-  await deps.reply(s, TRAVELER_TRIP_SAVED);
+  await deps.reply(s, s.trip?.optedIn ? travelerWatching(dest) : TRAVELER_TRIP_SAVED);
   s.step = "trip_confirmed";
   persistTrip(s);
 }
