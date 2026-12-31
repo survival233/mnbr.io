@@ -192,3 +192,42 @@ describe("a traveler asks for a higher fee", () => {
     expect(await b.offer()).toMatchObject({ travelerId: travSessions.sessionKey(b.second.phone), travelerFeeCents: 2_000 });
   });
 });
+
+describe("a request finds its traveler", () => {
+  const listing = (id: string, productTitle: string) => ({ listingId: id, productTitle, storeName: "Test", priceCents: 10_000, taxCents: 0, includesTax: true, imageUrl: "https://example.test/p.jpg", productUrl: "https://example.test/p" });
+  const trip = (p: { phone: string }) => ({ id: p.phone, travelerId: travSessions.sessionKey(p.phone), travelerName: "Ama", originCity: "New York", destinationCity: "Accra", departureDate: new Date(Date.now() + 5 * 24 * HOUR), optedIn: true, status: "upcoming" });
+  const heard = (chatId: string) => out.filter((m) => m.to === chatId).map((m) => m.text).join("\n");
+
+  it("sends waiting AirPods to a traveler whose trip is added later", async () => {
+    const S = { phone: randomUUID(), chatId: "c_pods_s" }, T = { phone: randomUUID(), chatId: "c_pods_t" };
+    market.trips = [];
+    travSessions.getOrCreateSession(T.phone, T.chatId, { channel: "relay" });
+    const s = getOrCreateSession(S.phone, S.chatId, { channel: "relay" });
+    Object.assign(s, {
+      step: "await_max_fee", deliveryCity: "Accra", deadline: new Date(Date.now() + 6 * 24 * HOUR), selected: listing("p:1", "Apple AirPods Pro 3"),
+      pending: { slot: "delivery_fee", kind: "money", proposed: null, prompt: "How much?" },
+    });
+    await shop.handleInbound({ ...S, text: "50", channel: "relay" });
+    expect(heard(S.chatId)).toMatch(/Nobody on a trip to Accra has taken it yet/);
+    market.trips = [trip(T)];
+    await sync();
+    expect(heard(T.chatId)).toMatch(/AirPods Pro 3/);
+    expect(heard(T.chatId)).toMatch(/\$50\.00/);
+  });
+
+  it("asks a traveler who passed on the last item about a new one, and closes the old one", async () => {
+    const o = await offered();
+    const old = o.offerId;
+    await o.traveler("no");
+    await sync();
+    const next = o.s.bidId!; // now with the second traveler
+    Object.assign(o.s, { step: "await_listing", listings: [listing("n:1", "Pocket notebook"), listing("n:2", "Pocket notebook two")], pending: null });
+    await o.shopper("1");
+    expect((await getOffer(old))!.status).toBe("declined");
+    expect((await getOffer(next))!.status).toBe("cancelled");
+    expect(o.s.triedTravelerIds).toBeUndefined();
+    await sync();
+    expect((await o.offer()).item).toMatch(/Pocket notebook/);
+    expect((await o.offer()).travelerId).toBe(travSessions.sessionKey(o.first.phone));
+  });
+});

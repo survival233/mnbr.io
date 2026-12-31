@@ -92,8 +92,12 @@ export function marketplaceConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
-function isStaleDemoItem(item: string): boolean {
-  return /airpods/i.test(item) || /sealed electronics parcel/i.test(item);
+/** The day real people could first order. Demo rows from before it used these two items. */
+const FIRST_REAL_ORDERS = Date.UTC(2026, 11, 29);
+
+/** Left over from the early demo. By date as well as name: people really do order AirPods. */
+function isStaleDemoItem(o: { item: string; createdAt: Date }): boolean {
+  return o.createdAt.getTime() < FIRST_REAL_ORDERS && /airpods|sealed electronics parcel/i.test(o.item);
 }
 
 function filePath(): string {
@@ -299,13 +303,6 @@ async function ensurePg(): Promise<void> {
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "marketplace_trips_opted_in_destination_city_departure_date_idx" ON "marketplace_trips"("opted_in", "destination_city", "departure_date")`,
   );
-  await prisma.marketplaceOffer.updateMany({
-    where: {
-      status: "offered",
-      OR: [{ item: { contains: "AirPods", mode: "insensitive" } }, { item: { contains: "sealed electronics parcel", mode: "insensitive" } }],
-    },
-    data: { status: "declined" },
-  });
   ensured = true;
 }
 
@@ -440,7 +437,7 @@ export async function getOffer(id: string): Promise<StoredOffer | null> {
 export async function listOpenOffers(): Promise<StoredOffer[]> {
   if (!marketplaceConfigured()) {
     return loadFile()
-      .offers.filter((o) => o.status === "offered" && !isStaleDemoItem(o.item))
+      .offers.filter((o) => o.status === "offered" && !isStaleDemoItem(o))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
   await ensurePg();
@@ -450,14 +447,14 @@ export async function listOpenOffers(): Promise<StoredOffer[]> {
     orderBy: { createdAt: "desc" },
     take: 20,
   });
-  return rows.map(rowToOffer).filter((o) => !isStaleDemoItem(o.item));
+  return rows.map(rowToOffer).filter((o) => !isStaleDemoItem(o));
 }
 
 /** Funded matching requests only — never tease Shop & Deliver on an unfunded offer. */
 export async function listFundedOffers(): Promise<StoredOffer[]> {
   if (!marketplaceConfigured()) {
     return loadFile()
-      .offers.filter((o) => o.status === "funded" && !isStaleDemoItem(o.item))
+      .offers.filter((o) => o.status === "funded" && !isStaleDemoItem(o))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
   await ensurePg();
@@ -467,7 +464,7 @@ export async function listFundedOffers(): Promise<StoredOffer[]> {
     orderBy: { createdAt: "desc" },
     take: 20,
   });
-  return rows.map(rowToOffer).filter((o) => !isStaleDemoItem(o.item));
+  return rows.map(rowToOffer).filter((o) => !isStaleDemoItem(o));
 }
 
 export async function latestOpenOffer(): Promise<StoredOffer | null> {
@@ -489,7 +486,7 @@ function isInFlight(status: string): boolean {
 /** Newest in-flight offer (offered/accepted/funded) — used for handover, not inbound listing. */
 export async function latestActiveOffer(): Promise<StoredOffer | null> {
   if (!marketplaceConfigured()) {
-    const rows = loadFile().offers.filter((o) => isInFlight(o.status) && !isStaleDemoItem(o.item));
+    const rows = loadFile().offers.filter((o) => isInFlight(o.status) && !isStaleDemoItem(o));
     if (!rows.length) return null;
     return rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] ?? null;
   }
@@ -500,13 +497,13 @@ export async function latestActiveOffer(): Promise<StoredOffer | null> {
     orderBy: { createdAt: "desc" },
     take: 10,
   });
-  return rows.map(rowToOffer).find((o) => !isStaleDemoItem(o.item)) ?? null;
+  return rows.map(rowToOffer).find((o) => !isStaleDemoItem(o)) ?? null;
 }
 
 export async function getActiveOfferForTraveler(travelerId: string): Promise<StoredOffer | null> {
   if (!marketplaceConfigured()) {
     const rows = loadFile().offers.filter(
-      (o) => o.travelerId === travelerId && isInFlight(o.status) && !isStaleDemoItem(o.item),
+      (o) => o.travelerId === travelerId && isInFlight(o.status) && !isStaleDemoItem(o),
     );
     if (!rows.length) return null;
     return rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] ?? null;
@@ -518,7 +515,7 @@ export async function getActiveOfferForTraveler(travelerId: string): Promise<Sto
     orderBy: { createdAt: "desc" },
     take: 10,
   });
-  return rows.map(rowToOffer).find((o) => !isStaleDemoItem(o.item)) ?? null;
+  return rows.map(rowToOffer).find((o) => !isStaleDemoItem(o)) ?? null;
 }
 
 /** Accept only if still offered — drops a late yes after cancel / timeout / another accept. */

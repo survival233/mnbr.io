@@ -240,9 +240,14 @@ export const TRAVELER_DEST_ASK = "Where are you headed?";
 export const TRAVELER_WHEN_ASK = "Roughly when do you arrive? Reply with a date — e.g. Dec 25 or 2026-12-25.";
 
 export const TRAVELER_OPT_IN_ASK =
-  "Want Shop & Deliver on this trip? I’ll only ping you when a shopper already funded a matching request. Yes or no.";
+  "Want Shop & Deliver on this trip? I’ll text you when a shopper needs something brought there. You only buy it once they’ve paid. Yes or no.";
 
 export const TRAVELER_TRIP_SAVED = "Trip’s on file.";
+
+/** They said yes to carrying: say what happens next, or silence looks like a fault. */
+export function travelerWatching(city: string): string {
+  return `Trip’s on file. I’m checking for shoppers who need something brought to ${city}. I’ll text you as soon as there’s a match.`;
+}
 
 export const TRAVELER_OPTED_OUT =
   "Got it — no Shop & Deliver on this trip. Ping me if you change your mind.";
