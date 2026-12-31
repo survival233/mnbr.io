@@ -1,4 +1,4 @@
-import { AIRPORTS, ALIASES, CATCHMENTS, type AirportRow } from "./airports";
+import { AIRPORTS, ALIASES, CATCHMENTS, COUNTRIES, SHORT_NAMES, type AirportRow } from "./airports";
 
 export type Metro = {
   id: string;
@@ -44,7 +44,7 @@ function metroOf(row: AirportRow): Metro {
 function lookupExact(t: string): Metro | null {
   if (/^[a-z]{3}$/.test(t) && BY_IATA.has(t)) return metroOf(BY_IATA.get(t)!);
 
-  const named = ALIASES[t] ?? CATCHMENTS[t];
+  const named = ALIASES[t] ?? CATCHMENTS[t] ?? SHORT_NAMES[t];
   if (named && BY_METRO.has(named)) return metroOf(BY_METRO.get(named)!);
 
   if (BY_CITY.has(t)) return metroOf(BY_CITY.get(t)!);
@@ -138,6 +138,21 @@ export function metroAirports(raw?: string | null): AirportRow[] {
   const metro = placeMetro(raw) ?? resolveHub(raw);
   if (!metro) return [];
   return AIRPORTS.filter((a) => a.metro === metro.id);
+}
+
+/**
+ * The country named by `raw` and the cities we know in it, or null when `raw`
+ * is not a country. A country is never turned into one of its cities: ask which.
+ */
+export function countryCities(raw?: string | null): { country: string; cities: string[] } | null {
+  if (!raw?.trim()) return null;
+  const t = clean(raw).replace(/^the /, "");
+  for (const [code, c] of Object.entries(COUNTRIES)) {
+    if (t !== c.name.toLowerCase() && !c.aka?.includes(t)) continue;
+    const cities = AIRPORTS.filter((a) => a.country === code).map((a) => a.city);
+    return { country: c.name, cities: [...new Set(cities)] };
+  }
+  return null;
 }
 
 /**

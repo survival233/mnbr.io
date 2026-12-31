@@ -67,6 +67,16 @@ function confirm(trip: TripState, field: TripField) {
   if (!trip.confirmed.includes(field)) trip.confirmed.push(field);
 }
 
+/** Set a trip city. A different city drops the airport picked for the old one. */
+export function setTripPlace(trip: TripState, field: "origin" | "destination", place: string) {
+  if (trip[field] !== place) {
+    if (field === "origin") trip.originIata = undefined;
+    else trip.destinationIata = undefined;
+  }
+  trip[field] = place;
+  confirm(trip, field);
+}
+
 /** Persist guest city names (Lagos), never IATA (LOS / ACC). */
 function asGuestCity(raw: string | undefined | null): string | undefined {
   if (!raw?.trim()) return undefined;
@@ -149,12 +159,10 @@ export function mergeTripState(trip: TripState, text: string): ExtractedSlots {
   const extracted = extractSlots(text);
 
   if (extracted.origin) {
-    trip.origin = extracted.origin;
-    confirm(trip, "origin");
+    setTripPlace(trip, "origin", extracted.origin);
   }
   if (extracted.destination) {
-    trip.destination = extracted.destination;
-    confirm(trip, "destination");
+    setTripPlace(trip, "destination", extracted.destination);
   }
   if (extracted.departure_date) {
     trip.departure_date = extracted.departure_date;
@@ -168,12 +176,10 @@ export function mergeTripState(trip: TripState, text: string): ExtractedSlots {
     const missing = missingFields(trip);
     if (isDestinationShaped(text) || missing.includes("destination")) {
       if (place !== trip.origin) {
-        trip.destination = place;
-        confirm(trip, "destination");
+        setTripPlace(trip, "destination", place);
       }
     } else if (missing.includes("origin") && place !== trip.destination) {
-      trip.origin = place;
-      confirm(trip, "origin");
+      setTripPlace(trip, "origin", place);
     }
   }
 

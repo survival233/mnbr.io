@@ -1,6 +1,6 @@
 /** Buy-from / traveler-home town helpers. Never treat an advice question as a city. */
 
-import { destinationMetro, guestTown, hubCity, originMetro, placeMetro, resolveHub } from "@manebra/geo";
+import { countryCities, destinationMetro, guestTown, hubCity, originMetro, placeMetro, resolveHub } from "@manebra/geo";
 
 export const US_SHOP_HUBS = [
   "New York",
@@ -140,6 +140,8 @@ export function isDestinationShaped(text: string): boolean {
 export function guestCityName(raw?: string | null): string | null {
   if (!raw?.trim()) return null;
   const t = raw.trim();
+  const country = countryCities(t)?.country; // "USA" is a country, not an airport code
+  if (country) return country;
   if (/^[A-Za-z]{3}$/.test(t)) return guestTown(t) ?? hubCity(t) ?? null;
   return guestTown(t) ?? destinationMetro(t)?.city ?? hubCity(t) ?? t;
 }

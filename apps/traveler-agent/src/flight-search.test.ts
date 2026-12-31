@@ -13,12 +13,15 @@ vi.mock("./relay-client.mts", () => ({
 
 import { handleInbound } from "./traveler-flow.mts";
 import { getOrCreateSession, persistSessionsNow } from "./session.mts";
+import { listTripsForTraveler } from "@manebra/db";
 import * as relay from "./relay-client.mts";
 
 const dir = mkdtempSync(join(tmpdir(), "traveler-flights-"));
 beforeAll(() => {
   writeFileSync(join(dir, "sessions.json"), JSON.stringify({ version: 1, sessions: [] }));
   vi.stubEnv("TRAVELER_SESSIONS_PATH", join(dir, "sessions.json"));
+  vi.stubEnv("DATABASE_URL", "");
+  vi.stubEnv("DEMO_MARKETPLACE_PATH", join(dir, "marketplace.json"));
   vi.stubEnv("SERPAPI_API_KEY", ""); // no key → deterministic demo flight provider
 });
 afterEach(() => vi.mocked(relay.sendText).mockClear());
@@ -174,5 +177,130 @@ describe("traveler flight search + deeplink booking", () => {
     await handleInbound({ phone: s.phone, chatId: s.chatId, text: "skip", channel: "relay" });
     expect(sentText()).not.toMatch(/google\.com\/travel\/flights/);
     expect(s.step).toBe("await_shop_opt_in");
+  }, 25_000);
+});
+
+describe("places the flight search can't use as they were typed", () => {
+  const text = (s: any, t: string) => {
+    vi.mocked(relay.sendText).mockClear();
+    return handleInbound({ phone: s.phone, chatId: s.chatId, text: t, channel: "relay" });
+  };
+  /** A session that already has a trip, so nothing asks about calendars. */
+  function traveler(id: string, trip: object) {
+    const s = getOrCreateSession(`+${id}`, `chat_${id}`, { channel: "relay" });
+    s.trip = { confirmed: ["destination", "departure_date"], updated_at: 1, ...trip };
+    s.step = "await_travel_intent";
+    return s;
+  }
+  /** Live search with a stand-in for the flight service. */
+  function live(body: object, status = 200) {
+    vi.stubEnv("SERPAPI_API_KEY", "test_key");
+    const real = globalThis.fetch;
+    const urls: URL[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (u: any, init?: any) => {
+      if (!String(u).startsWith("https://serpapi.com/")) return real(u, init);
+      urls.push(new URL(String(u)));
+      return new Response(JSON.stringify(body), { status });
+    });
+    return { urls, done: () => { spy.mockRestore(); vi.stubEnv("SERPAPI_API_KEY", ""); } };
+  }
+  const flight = {
+    price: 700,
+    total_duration: 640,
+    flights: [{ airline: "Delta", flight_number: "DL 156", departure_airport: { id: "JFK", time: "2031-01-07 17:00" }, arrival_airport: { id: "ACC", time: "2031-01-08 08:00" } }],
+  };
+
+  it("Ghana, then NY: asks which city and airport, then searches JFK to ACC", async () => {
+    const net = live({ best_flights: [flight] });
+    try {
+      // Their last trip was to New York, with its airport already picked.
+      const s = traveler("ghana_ny", { destination: "New York", destinationIata: "JFK", departure_date: "2031-01-09" });
+      await text(s, "I’m going to Ghana on January 7 2031");
+      expect(s.trip?.destination).toBe("Ghana");
+      expect(s.trip?.destinationIata).toBeUndefined();
+      expect(sentText()).toMatch(/flying out from/i);
+      await text(s, "NY");
+      expect(sentText()).toMatch(/Which city in Ghana/);
+      expect(sentText()).toMatch(/1\. Accra/);
+      expect(net.urls).toHaveLength(0);
+      await text(s, "1");
+      expect(s.trip?.destination).toBe("Accra");
+      expect(sentText()).toMatch(/New York has a few airports/);
+      await text(s, "JFK");
+      expect(net.urls).toHaveLength(1);
+      expect(net.urls[0]!.searchParams.get("departure_id")).toBe("JFK");
+      expect(net.urls[0]!.searchParams.get("arrival_id")).toBe("ACC");
+      expect(net.urls[0]!.searchParams.get("outbound_date")).toBe("2031-01-07");
+      expect(sentText()).toMatch(/Delta/);
+      expect(s.step).toBe("await_flight_pick");
+    } finally {
+      net.done();
+    }
+  }, 25_000);
+
+  it("asks for the airport code of a city it doesn't know, then searches it", async () => {
+    const net = live({ best_flights: [flight] });
+    try {
+      const s = traveler("berlin", { origin: "Berlin", destination: "Accra", departure_date: "2031-01-07" });
+      await text(s, "book a flight");
+      expect(sentText()).toMatch(/airport for Berlin/);
+      await text(s, "what?");
+      expect(sentText()).toMatch(/airport for Berlin/);
+      await text(s, "ber");
+      expect(net.urls[0]!.searchParams.get("departure_id")).toBe("BER");
+      expect(s.trip?.origin).toBe("Berlin");
+    } finally {
+      net.done();
+    }
+  }, 25_000);
+
+  it("lets them skip the question or give a whole new trip instead", async () => {
+    const a = traveler("skip_city", { origin: "Lagos", destination: "Ghana", departure_date: "2031-01-07" });
+    await text(a, "book a flight");
+    await text(a, "skip");
+    expect(a.step).toBe("await_shop_opt_in");
+
+    const b = traveler("new_plan", { origin: "Accra", destination: "Ghana", departure_date: "2031-01-07" });
+    await text(b, "book a flight");
+    await text(b, "I'm going to Lagos on 2031-01-09");
+    expect(b.trip).toMatchObject({ destination: "Lagos", departure_date: "2031-01-09" });
+    expect(b.step).toBe("await_flight_pick");
+  }, 25_000);
+
+  it("doesn't blame the date when the search itself fails", async () => {
+    const net = live({ error: "Your account has run out of searches." }, 429);
+    try {
+      const s = traveler("down", { origin: "Lagos", destination: "Accra", departure_date: "2031-01-07" });
+      await text(s, "book a flight");
+      expect(sentText()).toMatch(/problem on my side, not your date/);
+      expect(sentText()).not.toMatch(/found no flights/);
+    } finally {
+      net.done();
+    }
+  }, 25_000);
+
+  it("says so when there are no flights, never shows samples, and takes another date", async () => {
+    const net = live({ error: "Google Flights hasn't returned any results for this query." });
+    try {
+      const s = traveler("none", { origin: "Lagos", destination: "Accra", departure_date: "2031-01-07" });
+      await text(s, "book a flight");
+      expect(sentText()).toMatch(/found no flights/);
+      expect(sentText()).not.toMatch(/Delta|United|Emirates/);
+      expect(s.step).toBe("await_shop_opt_in");
+      await text(s, "2031-01-09");
+      expect(net.urls).toHaveLength(2);
+      expect(net.urls[1]!.searchParams.get("outbound_date")).toBe("2031-01-09");
+    } finally {
+      net.done();
+    }
+  }, 25_000);
+
+  it("updates the trip shoppers see when it changes after they agreed to carry", async () => {
+    const s = traveler("7005550199", { origin: "Lagos", destination: "Accra", departure_date: "2031-01-07", optedIn: true });
+    await text(s, "I'm going to Kumasi on 2031-01-09");
+    await text(s, "skip");
+    const [saved] = await listTripsForTraveler("7005550199");
+    expect(saved).toMatchObject({ destinationCity: "Kumasi", optedIn: true });
+    expect(new Date(saved!.departureDate).toISOString().slice(0, 10)).toBe("2031-01-09");
   }, 25_000);
 });

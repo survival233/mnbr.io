@@ -98,6 +98,8 @@ export class SerpFlightProvider implements FlightProvider {
       best_flights?: any[];
       other_flights?: any[];
     };
+    // Google answered, there is just nothing on that date. That is not a failure.
+    if (data.error && /hasn't returned any results/i.test(data.error)) return [];
     if (data.error) throw new Error(`SerpAPI flights: ${data.error}`);
 
     const rows = [...(data.best_flights ?? []), ...(data.other_flights ?? [])].slice(0, q.limit ?? 5);
@@ -133,7 +135,7 @@ export class SerpFlightProvider implements FlightProvider {
         raw: row,
       });
     }
-    if (options.length === 0) return this.demo.search(q);
+    // Never fill an empty live result with sample flights: they would look real.
     if (q.arriveBy) {
       options.sort((a, b) => {
         const aOk = a.arriveAt.getTime() <= q.arriveBy!.getTime() ? 0 : 1;

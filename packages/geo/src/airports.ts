@@ -116,3 +116,44 @@ export const ALIASES: Record<string, string> = {
   "san josé": "san_jose",
   "buenos aires": "buenos_aires",
 };
+
+/**
+ * Short forms that only count when they are the whole place ("LA"), never as a
+ * word inside another name ("La Paz").
+ */
+export const SHORT_NAMES: Record<string, string> = {
+  ny: "new_york",
+  "new york ny": "new_york",
+  la: "los_angeles",
+  dc: "washington",
+  sf: "san_francisco",
+};
+
+/** Names people use for a country, by the country code used in AIRPORTS. */
+export const COUNTRIES: Record<string, { name: string; aka?: readonly string[] }> = {
+  GH: { name: "Ghana" },
+  NG: { name: "Nigeria" },
+  KE: { name: "Kenya" },
+  ZA: { name: "South Africa" },
+  ET: { name: "Ethiopia" },
+  EG: { name: "Egypt" },
+  US: { name: "United States", aka: ["us", "usa", "america", "united states of america"] },
+  GB: { name: "United Kingdom", aka: ["uk", "britain", "great britain", "england"] },
+  FR: { name: "France" },
+  DE: { name: "Germany" },
+  NL: { name: "Netherlands", aka: ["holland"] },
+  ES: { name: "Spain" },
+  IT: { name: "Italy" },
+  AE: { name: "United Arab Emirates", aka: ["uae", "emirates"] },
+  QA: { name: "Qatar" },
+  TR: { name: "Turkey", aka: ["turkiye"] },
+  IN: { name: "India" },
+  JP: { name: "Japan" },
+  KR: { name: "South Korea", aka: ["korea"] },
+  CN: { name: "China" },
+  AU: { name: "Australia" },
+  BR: { name: "Brazil" },
+  AR: { name: "Argentina" },
+  CR: { name: "Costa Rica" },
+  CA: { name: "Canada" },
+};

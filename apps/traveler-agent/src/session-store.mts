@@ -86,6 +86,7 @@ function revive(raw: any): Session | null {
     step: raw.step ?? "idle",
     pending: raw.pending ?? null,
     pendingAirport: raw.pendingAirport,
+    pendingPlace: raw.pendingPlace,
     offer: raw.offer,
     stay: raw.stay,
     turns: Array.isArray(raw.turns) ? raw.turns : undefined,
