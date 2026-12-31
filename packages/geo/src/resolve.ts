@@ -142,15 +142,16 @@ export function metroAirports(raw?: string | null): AirportRow[] {
 
 /**
  * The country named by `raw` and the cities we know in it, or null when `raw`
- * is not a country. A country is never turned into one of its cities: ask which.
+ * is not a country. `gateway` is set when one city takes nearly all international
+ * flights (Ghana → Accra); without it, ask which city.
  */
-export function countryCities(raw?: string | null): { country: string; cities: string[] } | null {
+export function countryCities(raw?: string | null): { country: string; cities: string[]; gateway?: string } | null {
   if (!raw?.trim()) return null;
   const t = clean(raw).replace(/^the /, "");
   for (const [code, c] of Object.entries(COUNTRIES)) {
     if (t !== c.name.toLowerCase() && !c.aka?.includes(t)) continue;
     const cities = AIRPORTS.filter((a) => a.country === code).map((a) => a.city);
-    return { country: c.name, cities: [...new Set(cities)] };
+    return { country: c.name, cities: [...new Set(cities)], ...(c.gateway && { gateway: c.gateway }) };
   }
   return null;
 }

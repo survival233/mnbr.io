@@ -210,7 +210,7 @@ describe("places the flight search can't use as they were typed", () => {
     flights: [{ airline: "Delta", flight_number: "DL 156", departure_airport: { id: "JFK", time: "2031-01-07 17:00" }, arrival_airport: { id: "ACC", time: "2031-01-08 08:00" } }],
   };
 
-  it("Ghana, then NY: asks which city and airport, then searches JFK to ACC", async () => {
+  it("Ghana, then NY: uses Accra, asks only which New York airport, then searches JFK to ACC", async () => {
     const net = live({ best_flights: [flight] });
     try {
       // Their last trip was to New York, with its airport already picked.
@@ -220,12 +220,12 @@ describe("places the flight search can't use as they were typed", () => {
       expect(s.trip?.destinationIata).toBeUndefined();
       expect(sentText()).toMatch(/flying out from/i);
       await text(s, "NY");
-      expect(sentText()).toMatch(/Which city in Ghana/);
-      expect(sentText()).toMatch(/1\. Accra/);
-      expect(net.urls).toHaveLength(0);
-      await text(s, "1");
       expect(s.trip?.destination).toBe("Accra");
+      expect(sentText()).toMatch(/I’ll use Accra/);
+      expect(sentText()).not.toMatch(/Which city/);
       expect(sentText()).toMatch(/New York has a few airports/);
+      expect(sentText()).toMatch(/Kennedy \(JFK\)[\s\S]*LaGuardia \(LGA\)[\s\S]*Newark Liberty \(EWR\)/);
+      expect(net.urls).toHaveLength(0);
       await text(s, "JFK");
       expect(net.urls).toHaveLength(1);
       expect(net.urls[0]!.searchParams.get("departure_id")).toBe("JFK");
@@ -236,6 +236,15 @@ describe("places the flight search can't use as they were typed", () => {
     } finally {
       net.done();
     }
+  }, 25_000);
+
+  it("asks which city when a country has several main airports", async () => {
+    const s = traveler("nigeria", { origin: "Accra", destination: "Nigeria", departure_date: "2031-01-07" });
+    await text(s, "book a flight");
+    expect(sentText()).toMatch(/Which city in Nigeria/);
+    await text(s, "2");
+    expect(s.trip).toMatchObject({ destination: "Abuja", destinationIata: "ABV" });
+    expect(s.step).toBe("await_flight_pick");
   }, 25_000);
 
   it("asks for the airport code of a city it doesn't know, then searches it", async () => {
@@ -255,12 +264,12 @@ describe("places the flight search can't use as they were typed", () => {
   }, 25_000);
 
   it("lets them skip the question or give a whole new trip instead", async () => {
-    const a = traveler("skip_city", { origin: "Lagos", destination: "Ghana", departure_date: "2031-01-07" });
+    const a = traveler("skip_city", { origin: "Accra", destination: "Nigeria", departure_date: "2031-01-07" });
     await text(a, "book a flight");
     await text(a, "skip");
     expect(a.step).toBe("await_shop_opt_in");
 
-    const b = traveler("new_plan", { origin: "Accra", destination: "Ghana", departure_date: "2031-01-07" });
+    const b = traveler("new_plan", { origin: "Accra", destination: "Nigeria", departure_date: "2031-01-07" });
     await text(b, "book a flight");
     await text(b, "I'm going to Lagos on 2031-01-09");
     expect(b.trip).toMatchObject({ destination: "Lagos", departure_date: "2031-01-09" });

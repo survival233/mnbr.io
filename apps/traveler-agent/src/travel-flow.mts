@@ -596,6 +596,12 @@ async function maybeAskCity(
   if (!place || pinned || metroAirports(place).length) return false;
 
   const country = countryCities(place);
+  if (country?.gateway) {
+    setTripPlace(trip, field, country.gateway);
+    persistTrip(s);
+    await deps.reply(s, `I’ll use ${country.gateway}, the main international airport for ${country.country}.`);
+    return false;
+  }
   s.pendingPlace = { field, place, options: country?.cities ?? [] };
   s.step = "await_trip_city";
   persistTrip(s);

@@ -126,8 +126,10 @@ describe("short names and countries", () => {
     expect(hubCity("La Paz")).toBeNull();
   });
 
-  it("lists a country's cities instead of guessing one", () => {
-    expect(countryCities("Ghana")).toEqual({ country: "Ghana", cities: ["Accra", "Kumasi", "Tamale"] });
+  it("knows a country's gateway, and lists its cities when it has several", () => {
+    expect(countryCities("Ghana")).toEqual({ country: "Ghana", cities: ["Accra", "Kumasi", "Tamale"], gateway: "Accra" });
+    expect(countryCities("Nigeria")).toEqual({ country: "Nigeria", cities: ["Lagos", "Abuja"] });
+    expect(countryCities("Canada")?.gateway).toBeUndefined();
     expect(countryCities("the UK")?.cities).toEqual(["London", "Manchester"]);
     expect(countryCities("USA")?.country).toBe("United States");
     expect(countryCities("Accra")).toBeNull();

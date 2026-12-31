@@ -129,23 +129,28 @@ export const SHORT_NAMES: Record<string, string> = {
   sf: "san_francisco",
 };
 
-/** Names people use for a country, by the country code used in AIRPORTS. */
-export const COUNTRIES: Record<string, { name: string; aka?: readonly string[] }> = {
-  GH: { name: "Ghana" },
+/**
+ * Names people use for a country, by the country code used in AIRPORTS.
+ * `gateway` is the city nearly all international flights use. Set it only when
+ * there is one: having a single city in AIRPORTS doesn't make it the gateway
+ * (we list only Toronto for Canada).
+ */
+export const COUNTRIES: Record<string, { name: string; aka?: readonly string[]; gateway?: string }> = {
+  GH: { name: "Ghana", gateway: "Accra" },
   NG: { name: "Nigeria" },
   KE: { name: "Kenya" },
   ZA: { name: "South Africa" },
-  ET: { name: "Ethiopia" },
+  ET: { name: "Ethiopia", gateway: "Addis Ababa" },
   EG: { name: "Egypt" },
   US: { name: "United States", aka: ["us", "usa", "america", "united states of america"] },
   GB: { name: "United Kingdom", aka: ["uk", "britain", "great britain", "england"] },
   FR: { name: "France" },
   DE: { name: "Germany" },
-  NL: { name: "Netherlands", aka: ["holland"] },
+  NL: { name: "Netherlands", aka: ["holland"], gateway: "Amsterdam" },
   ES: { name: "Spain" },
   IT: { name: "Italy" },
   AE: { name: "United Arab Emirates", aka: ["uae", "emirates"] },
-  QA: { name: "Qatar" },
+  QA: { name: "Qatar", gateway: "Doha" },
   TR: { name: "Turkey", aka: ["turkiye"] },
   IN: { name: "India" },
   JP: { name: "Japan" },
